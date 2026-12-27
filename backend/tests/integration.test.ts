@@ -77,18 +77,18 @@ describe.skipIf(!url)('MySQL HTTP and realtime integration',()=>{
     await new Promise<void>((resolve,reject)=>{client.once('connect',resolve);client.once('connect_error',reject);});
     const event=new Promise<{id:string}>(resolve=>client.once('message:new',resolve));
     const clientId=randomUUID();
-    const sent=await http.post('/api/messages').set('Authorization',authA).send({clientId,content:'Hello integration'}).expect(201);
+    const sent=await http.post('/api/messages').set('Authorization',authA).send({generation:0,clientId,content:'Hello integration'}).expect(201);
     expect((await event).id).toBe(sent.body.id);
     expect(await db.message.findUnique({where:{id:sent.body.id}})).not.toBeNull();
-    const duplicate=await http.post('/api/messages').set('Authorization',authA).send({clientId,content:'Hello integration'}).expect(200);
+    const duplicate=await http.post('/api/messages').set('Authorization',authA).send({generation:0,clientId,content:'Hello integration'}).expect(200);
     expect(duplicate.body.id).toBe(sent.body.id);
-    await http.post('/api/messages').set('Authorization',authA).send({clientId,content:'Different'}).expect(409);
+    await http.post('/api/messages').set('Authorization',authA).send({generation:0,clientId,content:'Different'}).expect(409);
     const unread=await http.get('/api/messages/unread').set('Authorization',authB).expect(200);
     expect(unread.body.count).toBeGreaterThan(0);
     await http.post('/api/messages/read').set('Authorization',authB).send({messageIds:[sent.body.id]}).expect(204);
     const page=await http.get('/api/messages?limit=1').set('Authorization',authB).expect(200);
     expect(page.body.messages[0].id).toBe(sent.body.id);
-    const second=await http.post('/api/messages').set('Authorization',authA).send({clientId:randomUUID(),content:'Second message'}).expect(201);
+    const second=await http.post('/api/messages').set('Authorization',authA).send({generation:0,clientId:randomUUID(),content:'Second message'}).expect(201);
     const latest=await http.get('/api/messages?limit=1').set('Authorization',authB).expect(200);
     expect(latest.body.messages[0].id).toBe(second.body.id);
     const older=await http.get('/api/messages').query({limit:1,cursor:latest.body.nextCursor}).set('Authorization',authB).expect(200);
@@ -115,7 +115,7 @@ describe.skipIf(!url)('MySQL HTTP and realtime integration',()=>{
     const userPath='/api/admin/users/'+created.body.id;
     const cLogin=await http.post('/api/auth/login').set('Origin',origin).send({login:newUser.username,password}).expect(200);
     const authC='Bearer '+cLogin.body.accessToken;
-    const cMessage=await http.post('/api/messages').set('Authorization',authC).send({clientId:randomUUID(),content:'Preserved history'}).expect(201);
+    const cMessage=await http.post('/api/messages').set('Authorization',authC).send({generation:0,clientId:randomUUID(),content:'Preserved history'}).expect(201);
     await http.patch(userPath).set('Authorization',authB).send({displayName:'Forbidden'}).expect(403);
     await http.delete(userPath).set('Authorization',authB).expect(403);
     await http.delete('/api/admin/users/'+a.body.user.id).set('Authorization',authA).expect(400);
@@ -141,7 +141,7 @@ describe.skipIf(!url)('MySQL HTTP and realtime integration',()=>{
     await disconnected;
     expect(await userDeleted).toEqual({userId:created.body.id});
     await http.get('/api/auth/me').set('Authorization','Bearer '+current.body.accessToken).expect(401);
-    await http.post('/api/messages').set('Authorization','Bearer '+current.body.accessToken).send({clientId:randomUUID(),content:'Blocked'}).expect(401);
+    await http.post('/api/messages').set('Authorization','Bearer '+current.body.accessToken).send({generation:0,clientId:randomUUID(),content:'Blocked'}).expect(401);
     await http.post('/api/auth/login').set('Origin',origin).send({login:newUser.username,password:replacement}).expect(401);
     const rejected=io('http://127.0.0.1:'+address.port,{auth:{token:current.body.accessToken},extraHeaders:{Origin:origin},forceNew:true,reconnection:false});
     const reason=await new Promise<string>(resolve=>{rejected.once('connect',()=>resolve('connected'));rejected.once('connect_error',e=>resolve(e.message));});
@@ -158,5 +158,50 @@ describe.skipIf(!url)('MySQL HTTP and realtime integration',()=>{
     await http.post('/api/auth/logout').set('Origin',origin).set('Cookie',nextCookie).expect(204);
     await http.get('/api/auth/me').set('Authorization',authA).expect(401);
   },90000);
+  const isolatedClearTest=!!url && process.env.TEST_ALLOW_CHAT_CLEAR==='true' &&
+    ['127.0.0.1','localhost','::1','[::1]'].includes(new URL(url).hostname) &&
+    /^\/verify(?:_[a-z0-9]+)?$/.test(new URL(url).pathname);
+  it.skipIf(!isolatedClearTest)('moderates messages and clears the entire group for members and admins',async()=>{
+    const http=request(server);
+    const login=async (name:string)=>(await http.post('/api/auth/login').set('Origin',origin).send({login:name+suffix,password}).expect(200)).body;
+    const a=await login('a'), b=await login('b');
+    const admin='Bearer '+a.accessToken, member='Bearer '+b.accessToken;
+    const history=async (token:string)=>(await http.get('/api/messages').set('Authorization',token).expect(200)).body;
+    const g=(await history(member)).generation;
+    const send=async (token:string,content:string,generation:number)=>(await http.post('/api/messages').set('Authorization',token)
+      .send({clientId:randomUUID(),content,generation}).expect(201)).body;
+    const ma=await send(admin,'Admin message',g), mb=await send(member,'Member message',g);
+    await http.patch('/api/messages/'+ma.id).set('Authorization',member).send({content:'Denied',revision:0}).expect(403);
+    await http.delete('/api/messages/'+ma.id).set('Authorization',member).send({revision:0}).expect(403);
+    const edited=await http.patch('/api/messages/'+mb.id).set('Authorization',admin).send({content:'Moderated',revision:0}).expect(200);
+    expect(edited.body).toMatchObject({content:'Moderated',revision:1});
+    await http.delete('/api/messages/'+mb.id).set('Authorization',admin).send({revision:1}).expect(200);
+    const other=await send(member,'Second member message',g);
+    await http.post('/api/messages/read').set('Authorization',admin).send({messageIds:[other.id]}).expect(204);
+    const address=server.address();if(!address || typeof address==='string')throw new Error('No address');
+    const peers=[a,b].map(s=>io('http://127.0.0.1:'+address.port,{auth:{token:s.accessToken},forceNew:true,reconnection:false}));
+    try {
+      await Promise.all(peers.map(p=>new Promise<void>((resolve,reject)=>{p.once('connect',resolve);p.once('connect_error',reject);})));
+      const events=()=>Promise.all(peers.map(p=>new Promise<any>(resolve=>p.once('messages:all-deleted',resolve))));
+      await http.delete('/api/messages').set('Authorization',member).send({generation:g,confirmation:'wrong'}).expect(400);
+      const firstEvents=events();
+      const cleared=await http.delete('/api/messages').set('Authorization',member).send({generation:g,confirmation:'DELETE ALL'}).expect(200);
+      expect(cleared.body.generation).toBe(g+1);
+      for(const e of await firstEvents) expect(e).toMatchObject({generation:g+1,deletedCount:cleared.body.deletedCount});
+      expect(cleared.body.deletedCount).toBeGreaterThanOrEqual(3);
+      expect((await history(admin)).messages).toEqual([]);
+      expect((await history(member)).messages).toEqual([]);
+      expect(await db.messageRead.count()).toBe(0);
+      expect(await db.message.count()).toBe(0);
+      expect((await http.get('/api/messages/unread').set('Authorization',admin).expect(200)).body).toEqual({count:0,generation:g+1});
+      await http.delete('/api/messages').set('Authorization',admin).send({generation:g,confirmation:'DELETE ALL'}).expect(409);
+      await http.post('/api/messages').set('Authorization',member).send({generation:g,clientId:randomUUID(),content:'Stale retry'}).expect(409);
+      await send(member,'New generation',g+1);
+      const secondEvents=events();
+      await http.delete('/api/messages').set('Authorization',admin).send({generation:g+1,confirmation:'DELETE ALL'}).expect(200);
+      for(const e of await secondEvents) expect(e.generation).toBe(g+2);
+      expect((await history(member)).messages).toEqual([]);
+      expect(await db.user.count({where:{id:{in:ids},isActive:true}})).toBe(2);
+    } finally {peers.forEach(p=>p.disconnect());}
+  },90000);
 });
-

@@ -7,6 +7,7 @@ export class Realtime {
   publish(message: unknown) { this.io.emit('message:new', message); }
   edited(message:unknown) { this.io.emit('message:edited',message); }
   deleted(message:unknown) { this.io.emit('message:deleted',message); }
+  allDeleted(result:{generation:number;deletedCount:number}) { this.io.emit('messages:all-deleted',result); }
   membersChanged() { this.io.emit('members:changed'); }
   userChanged(user:{id:string;username:string;displayName:string;avatar:string|null}) {
     this.io.emit('user:updated',{id:user.id,username:user.username,displayName:user.displayName,avatar:user.avatar});

@@ -3,7 +3,7 @@ import { Pencil, Trash2 } from 'lucide-react';
 import type { Message } from '../types';
 import { Modal } from './Modal';
 
-export function MessageItem({message:m,own,time,onChange}:{message:Message;own:boolean;time:string;onChange:(m:Message,content:string|null)=>Promise<boolean>}) {
+export function MessageItem({message:m,own,canModerate=false,time,onChange}:{message:Message;own:boolean;canModerate?:boolean;time:string;onChange:(m:Message,content:string|null)=>Promise<boolean>}) {
   const [editing,setEditing]=useState(false);
   const [confirm,setConfirm]=useState(false);
   const [draft,setDraft]=useState('');
@@ -29,7 +29,7 @@ export function MessageItem({message:m,own,time,onChange}:{message:Message;own:b
       <div><button type="button" className="secondary-button" disabled={busy} onClick={()=>setEditing(false)}>Cancel</button>
         <button className="primary-button" disabled={busy || !draft.trim()}>{busy?'Saving…':'Save'}</button></div>
     </form> : <div className={'bubble '+(m.deletedAt?'deleted-message':'')}>{m.deletedAt?'This message was deleted':m.content}</div>}
-    {own && !m.deletedAt && !editing && <div className="message-actions">
+    {(own || canModerate) && !m.deletedAt && !editing && <div className="message-actions">
       <button onClick={()=>{setDraft(m.content);setEditing(true);}}><Pencil size={13}/> Edit</button>
       <button onClick={()=>setConfirm(true)}><Trash2 size={13}/> Delete</button>
     </div>}

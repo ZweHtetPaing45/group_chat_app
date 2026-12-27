@@ -6,7 +6,9 @@ export const createAccountSchema=z.object({
   password:z.string().min(12).refine(s=>Buffer.byteLength(s,'utf8')<=72)
 }).strict();
 export const loginSchema = z.object({login:z.string().trim().min(1).max(254),password:z.string().min(1).max(72).refine(s=>Buffer.byteLength(s,'utf8')<=72)});
-export const sendSchema = z.object({clientId:z.string().uuid(),content:z.string().trim().min(1).max(4000)});
+const generationSchema=z.number().int().min(0).max(2147483646);
+export const sendSchema = z.object({clientId:z.string().uuid(),content:z.string().trim().min(1).max(4000),generation:generationSchema}).strict();
+export const clearMessagesSchema=z.object({generation:generationSchema,confirmation:z.literal('DELETE ALL')}).strict();
 export const idSchema=z.string().regex(/^[a-z0-9]{1,32}$/);
 export const messageRevisionSchema=z.object({revision:z.number().int().min(0).max(2147483647)}).strict();
 export const editMessageSchema=messageRevisionSchema.extend({content:z.string().trim().min(1).max(4000)});

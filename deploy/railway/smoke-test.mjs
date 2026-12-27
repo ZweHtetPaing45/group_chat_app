@@ -30,7 +30,7 @@ try {
   const token=session.accessToken;
   await call('/api/auth/me',{token});
   await call('/api/group',{token});
-  await call('/api/messages?limit=1',{token});
+  const history=await (await call('/api/messages?limit=1',{token})).json();
   socket=io(base,{auth:{token},transports:['websocket'],extraHeaders:{Origin:origin},reconnection:false,timeout:15000});
   await new Promise((resolve,reject)=>{socket.once('connect',resolve);socket.once('connect_error',reject);});
   if (process.env.SMOKE_SEND_MESSAGE==='true') {
@@ -41,11 +41,11 @@ try {
       socket.on('message:new',message=>{if(message.clientId===clientId) resolve(message);});
     });
     try {
-      const sent=await (await call('/api/messages',{method:'POST',token,body:{clientId,content:'Deployment smoke test '+clientId}})).json();
+      const sent=await (await call('/api/messages',{method:'POST',token,body:{clientId,generation:history.generation,content:'Deployment smoke test '+clientId}})).json();
       const event=await received;
       if (sent.id!==event.id) throw new Error('Message event mismatch');
-      const history=await (await call('/api/messages?limit=10',{token})).json();
-      if (!history.messages.some(m=>m.id===sent.id)) throw new Error('Persisted message missing');
+      const updated=await (await call('/api/messages?limit=10',{token})).json();
+      if (!updated.messages.some(m=>m.id===sent.id)) throw new Error('Persisted message missing');
     } finally { clearTimeout(timer); }
   }
   await call('/api/auth/logout',{method:'POST'});

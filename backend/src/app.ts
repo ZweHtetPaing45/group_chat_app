@@ -14,7 +14,7 @@ import type { Realtime } from './infrastructure/socket.js';
 import { AppError } from './domain/models.js';
 import { errorHandler } from './presentation/errors.js';
 import { loginSchema, sendSchema, readSchema, settingsSchema, historySchema, cursorSchema, createAccountSchema,
-  idSchema,editMessageSchema,messageRevisionSchema,updateAccountSchema,resetPasswordSchema,resolveMessagesSchema } from './presentation/validation.js';
+  idSchema,editMessageSchema,messageRevisionSchema,updateAccountSchema,resetPasswordSchema,resolveMessagesSchema,clearMessagesSchema } from './presentation/validation.js';
 import { config, production } from './shared/config.js';
 export interface Dependencies {
   auth: AuthService; chat: ChatService; accounts: Accounts; realtime: Realtime; admin:AccountAdminService; health: () => Promise<unknown>;
@@ -107,7 +107,7 @@ export function createApp({auth,chat,accounts,realtime,admin,health}: Dependenci
     const members=await accounts.members();
     res.json(members.map(({id,username,displayName,avatar})=>({id,username,displayName,avatar,online:realtime.online(id)})));
   });
-  app.get('/api/messages/unread',protectedRoute,async (_req,res)=>{res.json({count:await chat.unread(res.locals.identity.user.id)});});
+  app.get('/api/messages/unread',protectedRoute,async (_req,res)=>{res.json(await chat.unread(res.locals.identity.user.id));});
   app.post('/api/messages/read',protectedRoute,async (req,res)=>{
     const {messageIds}=readSchema.parse(req.body);
     await chat.markRead(res.locals.identity.user.id,messageIds); res.status(204).end();
@@ -122,14 +122,20 @@ export function createApp({auth,chat,accounts,realtime,admin,health}: Dependenci
     res.json(await chat.history(decoded,limit));
   });
   app.post('/api/messages',protectedRoute,async (req,res)=>{
-    const {clientId,content}=sendSchema.parse(req.body);
-    const result=await chat.send(res.locals.identity.user.id,clientId,content);
+    const {clientId,content,generation}=sendSchema.parse(req.body);
+    const result=await chat.send(res.locals.identity.user.id,clientId,content,generation);
     if (result.inserted) realtime.publish(result.message);
     res.status(result.inserted?201:200).json(result.message);
   });
   app.post('/api/messages/resolve',protectedRoute,async (req,res)=>{
     const {ids}=resolveMessagesSchema.parse(req.body);
     res.json(await chat.resolve(ids));
+  });
+  app.delete('/api/messages',protectedRoute,rateLimit({windowMs:15*60000,limit:10,keyGenerator:(_req,res)=>res.locals.identity.user.id,standardHeaders:'draft-8',legacyHeaders:false}),async (req,res)=>{
+    const {generation}=clearMessagesSchema.parse(req.body);
+    const result=await chat.clear(res.locals.identity.user.id,generation);
+    realtime.allDeleted(result);
+    res.json(result);
   });
   app.patch('/api/messages/:id',protectedRoute,async (req,res)=>{
     const id=idSchema.parse(req.params.id), {content,revision}=editMessageSchema.parse(req.body);

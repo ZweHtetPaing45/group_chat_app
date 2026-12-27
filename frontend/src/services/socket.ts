@@ -1,10 +1,11 @@
 import { io, type Socket } from 'socket.io-client';
 import { refreshSession } from './api';
-import type { Message } from '../types';
+import type { Message, ChatClear } from '../types';
 export interface ServerEvents {
   'message:new': (message:Message)=>void;
   'message:edited': (message:Message)=>void;
   'message:deleted': (message:Message)=>void;
+  'messages:all-deleted': (result:ChatClear)=>void;
   'user:deleted': (event:{userId:string})=>void;
   'user:deactivated': (event:{userId:string})=>void;
   'user:updated': (event:Message['sender'])=>void;

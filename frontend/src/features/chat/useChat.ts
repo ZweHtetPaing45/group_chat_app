@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import axios from 'axios';
 import { api, errorMessage, refreshSession } from '../../services/api';
 import { createSocket, renewSocket, type ChatSocket } from '../../services/socket';
 import { useSession } from '../../stores/session';
-import type { History, Member, Message, Preferences } from '../../types';
+import type { ChatClear, History, Member, Message, Preferences } from '../../types';
 import { notifyMessage } from '../notifications/notifications';
 import { toast } from '../../components/Toast';
 type Pending={clientId:string;content:string;failed:boolean};
@@ -17,6 +18,9 @@ export function useChat(preferences:Preferences|null) {
   const initialToken=useRef(session?.accessToken);
   const prefs=useRef(preferences); prefs.current=preferences;
   const [messages,setMessages]=useState<Message[]>([]);
+  const generationRef=useRef(-1);
+  const clearNotice=useRef(-1);
+  const [generation,setGeneration]=useState(-1);
   const [members,setMembers]=useState<Member[]>([]);
   const [group,setGroup]=useState({name:'Commons',memberCount:0});
   const [cursor,setCursor]=useState<string|null>(null);
@@ -43,8 +47,23 @@ export function useChat(preferences:Preferences|null) {
   const readIds=useRef(new Set<string>());
   const [readVersion,setReadVersion]=useState(0);
   const syncing=useRef(false);
+  const syncAgain=useRef(false);
   reading.current=atBottom && focused;
+  const advance=useCallback((next:number)=>{
+    if(next<=generationRef.current) return next===generationRef.current;
+    generationRef.current=next;setGeneration(next);
+    known.current.clear();changes.current.clear();delivered.current.clear();readIds.current.clear();
+    cursorRef.current=null;first.current=true;
+    setMessages([]);setPending([]);setCursor(null);setUnread(0);
+    return true;
+  },[]);
+  const announceClear=useCallback((next:number)=>{
+    if(next<=clearNotice.current)return;
+    clearNotice.current=next;toast('All group messages were deleted.');
+  },[]);
   const updateMessages=useCallback((rows:Message[])=>{
+    rows=rows.filter(m=>advance(m.generation));
+    if(!rows.length)return;
     rows=rows.map(m=>{
       const change=changes.current.get(m.id);
       const latest=change && change.revision>m.revision?change:m;
@@ -56,7 +75,7 @@ export function useChat(preferences:Preferences|null) {
     });
     if(rows.some(m=>m.sender.id===userId)) setPending(old=>old.filter(p=>!delivered.current.has(p.clientId)));
     setMessages(old=>merge(old,rows));
-  },[userId]);
+  },[userId,advance]);
   const refreshLoaded=useCallback(async()=>{
     const ids=[...known.current];
     try {
@@ -67,18 +86,20 @@ export function useChat(preferences:Preferences|null) {
     } catch { /* The next reconnect will retry. */ }
   },[updateMessages]);
   const refreshUnread=useCallback(async()=>{
-    try { const {data}=await api.get<{count:number}>('/messages/unread'); setUnread(data.count); } catch { /* Retry on reconnect. */ }
-  },[]);
-  const sync=useCallback(async()=>{
-    if (syncing.current) return;
+    try { const {data}=await api.get<{count:number;generation:number}>('/messages/unread'); if(advance(data.generation)) setUnread(data.count); } catch { /* Retry on reconnect. */ }
+  },[advance]);
+  const sync:()=>Promise<void>=useCallback(async()=>{
+    if (syncing.current) {syncAgain.current=true;return;}
     syncing.current=true;
     try {
-      const anchor=known.current.size ? new Set(known.current) : null;
+      let anchor=known.current.size ? new Set(known.current) : null;
       let next:string|null=null; let firstPage=true;
       do {
         const response: {data:History}=await api.get<History>('/messages',{params:next?{cursor:next}:{}});
         const data:History=response.data;
-        const reached:boolean=!!anchor && data.messages.some(m=>anchor.has(m.id));
+        if(data.generation>generationRef.current) anchor=null;
+        if(!advance(data.generation)) {syncAgain.current=true;break;}
+        const reached:boolean=!!anchor && data.messages.some(m=>anchor?.has(m.id));
         updateMessages(data.messages);
         if (firstPage && first.current) { cursorRef.current=data.nextCursor;setCursor(data.nextCursor);first.current=false; }
         next=anchor && !reached ? data.nextCursor : null;
@@ -87,8 +108,12 @@ export function useChat(preferences:Preferences|null) {
       setError('');
       await refreshUnread();
     } catch (err) { setError(errorMessage(err,'Unable to load the conversation.')); }
-    finally { syncing.current=false;setLoading(false); }
-  },[updateMessages,refreshUnread]);
+    finally {
+      syncing.current=false;setLoading(false);
+      if(syncAgain.current){syncAgain.current=false;queueMicrotask(()=>void sync());}
+    }
+  },[updateMessages,refreshUnread,advance]);
+  useEffect(()=>{if(generation>=0) void sync();},[generation,sync]);
   const loadMembers=useCallback(async()=>{
     try {
       const [g,m]=await Promise.all([api.get('/group'),api.get<Member[]>('/group/members')]);
@@ -127,7 +152,7 @@ export function useChat(preferences:Preferences|null) {
     });
     s.on('connect_error',err=>{if (err.message==='UNAUTHORIZED') void renew();});
     s.on('message:new',m=>{
-      if (!alive || known.current.has(m.id)) return;
+      if (!alive || !advance(m.generation) || known.current.has(m.id)) return;
       updateMessages([m]);
       if (m.sender.id!==userId) {
         if (!reading.current && prefs.current) notifyMessage(m.sender.displayName,m.content,prefs.current);
@@ -136,7 +161,7 @@ export function useChat(preferences:Preferences|null) {
       setTyping(old=>{const next={...old};delete next[m.sender.id];return next;});
     });
     const receiveChange=(m:Message)=>{
-      if(!alive)return;
+      if(!alive || !advance(m.generation))return;
       const previous=changes.current.get(m.id);
       if(!previous || previous.revision<m.revision) changes.current.set(m.id,m);
       if(known.current.has(m.id)) updateMessages([m]);
@@ -145,6 +170,11 @@ export function useChat(preferences:Preferences|null) {
     s.on('message:deleted',m=>{
       receiveChange(m);
       void refreshUnread();
+    });
+    s.on('messages:all-deleted',result=>{
+      if(!alive || result.generation<generationRef.current)return;
+      advance(result.generation);announceClear(result.generation);
+      void sync();void refreshUnread();
     });
     const disabled=({userId:id}:{userId:string})=>{
       if (id===userId) {useSession.getState().clear();return;}
@@ -170,7 +200,7 @@ export function useChat(preferences:Preferences|null) {
     // Renew before the 10-minute access token expires.
     const interval=window.setInterval(()=>void renew(),8*60000);
     return ()=>{alive=false;clearInterval(interval);clearTimeout(retryTimer);s.removeAllListeners();s.disconnect();socket.current=null;};
-  },[userId,sync,loadMembers,refreshUnread,updateMessages,refreshLoaded]);
+  },[userId,sync,loadMembers,refreshUnread,updateMessages,refreshLoaded,advance,announceClear]);
   useEffect(()=>{
     if (!reading.current || !messages.length || !userId) return;
     const timer=window.setTimeout(async()=>{
@@ -196,24 +226,41 @@ export function useChat(preferences:Preferences|null) {
     loadingOlder.current=true;setOlderLoading(true);
     try {
       const {data}=await api.get<History>('/messages',{params:{cursor:cursorRef.current}});
+      if(!advance(data.generation) || !cursorRef.current) return false;
       updateMessages(data.messages);cursorRef.current=data.nextCursor;setCursor(data.nextCursor);return true;
     } catch (err) {toast(errorMessage(err,'Unable to load older messages.'),'error');return false;}
     finally {loadingOlder.current=false;setOlderLoading(false);}
   }
   async function deliver(item:Pending) {
+    const sentGeneration=generationRef.current;
+    if(sentGeneration<0)return;
     setPending(old=>[...old.filter(p=>p.clientId!==item.clientId),{...item,failed:false}]);
     try {
-      const {data}=await api.post<Message>('/messages',{clientId:item.clientId,content:item.content});
+      const {data}=await api.post<Message>('/messages',{clientId:item.clientId,content:item.content,generation:sentGeneration});
       updateMessages([data]);setPending(old=>old.filter(p=>p.clientId!==item.clientId));
-    } catch {
+    } catch (err) {
+      if(sentGeneration!==generationRef.current) return;
+      if (axios.isAxiosError(err) && err.response?.data?.error?.code==='CHAT_CHANGED') {
+        setPending(old=>old.filter(p=>p.clientId!==item.clientId));
+        toast('The chat was cleared before your message could be sent.','error');void sync();return;
+      }
       setPending(old=>delivered.current.has(item.clientId) ? old.filter(p=>p.clientId!==item.clientId) : old.map(p=>p.clientId===item.clientId?{...p,failed:true}:p));
     }
   }
   function send(content:string) {
-    if (!content.trim()) return;
+    if (!content.trim() || generationRef.current<0) return;
     setAtBottom(true);
     socket.current?.emit('typing',false);
     void deliver({clientId:crypto.randomUUID(),content:content.trim(),failed:false});
+  }
+  async function clearMessages(expected:number) {
+    try {
+      const {data}=await api.delete<ChatClear>('/messages',{data:{generation:expected,confirmation:'DELETE ALL'}});
+      advance(data.generation);void sync();void refreshUnread();
+      announceClear(data.generation);return true;
+    } catch(err) {
+      toast(errorMessage(err,'Unable to delete all messages.'),'error');void sync();return false;
+    }
   }
   async function changeMessage(m:Message,content:string|null) {
     try {
@@ -227,7 +274,7 @@ export function useChat(preferences:Preferences|null) {
     }
   }
   const sendTyping=useCallback((value:boolean)=>{if(socket.current?.connected) socket.current.emit('typing',value);},[]);
-  return {messages,members,group,cursor,unread,connected,loading,olderLoading,error,pending,typing,atBottom,setAtBottom,loadOlder,send,
-    retry:(item:Pending)=>void deliver(item),discard:(id:string)=>setPending(old=>old.filter(p=>p.clientId!==id)),sendTyping,sync,loadMembers,changeMessage};
+  return {messages,members,group,cursor,unread,generation,connected,loading,olderLoading,error,pending,typing,atBottom,setAtBottom,loadOlder,send,
+    retry:(item:Pending)=>void deliver(item),discard:(id:string)=>setPending(old=>old.filter(p=>p.clientId!==id)),sendTyping,sync,loadMembers,changeMessage,clearMessages};
 }
 

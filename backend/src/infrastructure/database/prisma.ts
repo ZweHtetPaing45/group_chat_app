@@ -7,11 +7,21 @@ const userSelect = { id:true, username:true, displayName:true, email:true, avata
 const senderSelect = { id:true, username:true, displayName:true, avatar:true } as const;
 const includeSender = { sender: { select:senderSelect } } as const;
 type Row = Prisma.MessageGetPayload<{include: typeof includeSender}>;
-function message(row: Row): ChatMessage {
+function message(row: Row,generation:number): ChatMessage {
   return { id:row.id, clientId:row.clientId, content:row.deletedAt?'':row.content, createdAt:row.createdAt.toISOString(),
-    editedAt:row.editedAt?.toISOString()??null,deletedAt:row.deletedAt?.toISOString()??null,revision:row.revision,sender:row.sender };
+    editedAt:row.editedAt?.toISOString()??null,deletedAt:row.deletedAt?.toISOString()??null,revision:row.revision,generation,sender:row.sender };
 }
 type Tx=Prisma.TransactionClient;
+async function chatGeneration(tx:Tx,write=false) {
+  const rows=write
+    ? await tx.$queryRaw<{generation:number}[]>`SELECT generation FROM chat_state WHERE id=1 FOR UPDATE`
+    : await tx.$queryRaw<{generation:number}[]>`SELECT generation FROM chat_state WHERE id=1 FOR SHARE`;
+  if(!rows.length) throw new Error('Chat state is missing');
+  return rows[0].generation;
+}
+function requireGeneration(actual:number,expected:number) {
+  if(actual!==expected) throw new AppError(409,'CHAT_CHANGED','The chat history was cleared. Refresh and try again.');
+}
 // Serialize account changes with sends and session creation. Lock IDs in a stable order.
 async function lockUsers(tx:Tx,ids:string[]) {
   const unique=[...new Set(ids)].sort();
@@ -121,55 +131,84 @@ export class PrismaSessions implements Sessions {
   }
 }
 export class PrismaMessages implements Messages {
-  async insert(senderId: string, clientId: string, content: string) {
+  async insert(senderId: string, clientId: string, content: string,expected:number) {
     return db.$transaction(async tx=>{
+      const generation=await chatGeneration(tx,true);
+      requireGeneration(generation,expected);
       await activeUser(tx,senderId);
       const existing=await tx.message.findUnique({where:{senderId_clientId:{senderId,clientId}},include:includeSender});
       if (existing) {
         if (existing.deletedAt || existing.content!==content) throw new AppError(409,'IDEMPOTENCY_CONFLICT','This message identifier was already used.');
-        return {message:message(existing),inserted:false};
+        return {message:message(existing,generation),inserted:false};
       }
       const row=await tx.message.create({data:{senderId,clientId,content},include:includeSender});
-      return {message:message(row),inserted:true};
+      return {message:message(row,generation),inserted:true};
     });
   }
   private async change(userId:string,id:string,revision:number,content:string|null) {
     return db.$transaction(async tx=>{
-      await activeUser(tx,userId);
+      const generation=await chatGeneration(tx,true);
+      const actor=await activeUser(tx,userId);
       const row=await tx.message.findUnique({where:{id},include:includeSender});
       if (!row) throw new AppError(404,'MESSAGE_NOT_FOUND','Message not found.');
-      if (row.senderId!==userId) throw new AppError(403,'FORBIDDEN','You can only change your own messages.');
+      if (row.senderId!==userId && actor.role!=='admin') throw new AppError(403,'FORBIDDEN','You can only change your own messages.');
       if (row.deletedAt) {
-        if (content===null) return {message:message(row),changed:false};
+        if (content===null) return {message:message(row,generation),changed:false};
         throw new AppError(409,'MESSAGE_DELETED','This message was deleted.');
       }
       if (row.revision!==revision) throw new AppError(409,'MESSAGE_CONFLICT','This message changed. Refresh and try again.');
-      if (content===row.content) return {message:message(row),changed:false};
+      if (content===row.content) return {message:message(row,generation),changed:false};
       const updated=await tx.message.update({where:{id},data:{
         ...(content===null?{content:'',deletedAt:new Date()}:{content,editedAt:new Date()}),
         revision:{increment:1}
       },include:includeSender});
-      return {message:message(updated),changed:true};
+      return {message:message(updated,generation),changed:true};
     });
   }
   edit(userId:string,id:string,content:string,revision:number) { return this.change(userId,id,revision,content); }
   remove(userId:string,id:string,revision:number) { return this.change(userId,id,revision,null); }
   async byIds(ids:string[]) {
-    const rows=await db.message.findMany({where:{id:{in:ids}},include:includeSender});
-    return rows.map(message);
+    return db.$transaction(async tx=>{
+      const generation=await chatGeneration(tx);
+      const rows=await tx.message.findMany({where:{id:{in:ids}},include:includeSender});
+      return rows.map(row=>message(row,generation));
+    });
   }
   async history(cursor: {createdAt:string;id:string} | null, limit: number) {
     const date = cursor ? new Date(cursor.createdAt) : null;
-    const rows = await db.message.findMany({
-      where:cursor && date ? {OR:[{createdAt:{lt:date}},{createdAt:date,id:{lt:cursor.id}}]} : {},
-      orderBy:[{createdAt:'desc'},{id:'desc'}],take:limit,include:includeSender
+    return db.$transaction(async tx=>{
+      const generation=await chatGeneration(tx);
+      const rows = await tx.message.findMany({
+        where:cursor && date ? {OR:[{createdAt:{lt:date}},{createdAt:date,id:{lt:cursor.id}}]} : {},
+        orderBy:[{createdAt:'desc'},{id:'desc'}],take:limit,include:includeSender
+      });
+      return {generation,rows:rows.map(row=>message(row,generation))};
     });
-    return rows.map(message);
   }
   async markRead(userId: string, ids: string[]) {
-    const rows = await db.message.findMany({where:{id:{in:ids},senderId:{not:userId},deletedAt:null},select:{id:true}});
-    if (rows.length) await db.messageRead.createMany({data:rows.map(r=>({userId,messageId:r.id})),skipDuplicates:true});
+    await db.$transaction(async tx=>{
+      await chatGeneration(tx,true);
+      await activeUser(tx,userId);
+      const rows=await tx.message.findMany({where:{id:{in:ids},senderId:{not:userId},deletedAt:null},select:{id:true}});
+      if (rows.length) await tx.messageRead.createMany({data:rows.map(r=>({userId,messageId:r.id})),skipDuplicates:true});
+    });
   }
-  unread(userId: string) { return db.message.count({where:{senderId:{not:userId},deletedAt:null,reads:{none:{userId}}}}); }
+  unread(userId: string) {
+    return db.$transaction(async tx=>{
+      const generation=await chatGeneration(tx);
+      const count=await tx.message.count({where:{senderId:{not:userId},deletedAt:null,reads:{none:{userId}}}});
+      return {count,generation};
+    });
+  }
+  clear(userId:string,expected:number) {
+    return db.$transaction(async tx=>{
+      const generation=await chatGeneration(tx,true);
+      await activeUser(tx,userId);
+      requireGeneration(generation,expected);
+      await tx.messageRead.deleteMany();
+      const deleted=await tx.message.deleteMany();
+      await tx.chatState.update({where:{id:1},data:{generation:{increment:1}}});
+      return {generation:generation+1,deletedCount:deleted.count};
+    },{timeout:60000});
+  }
 }
-

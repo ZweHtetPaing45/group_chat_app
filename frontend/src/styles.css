@@ -255,4 +255,8 @@ button{border:0;background:none;color:inherit}
 .admin-filter{flex-wrap:wrap}
 .admin-filter select{height:39px;border:1px solid var(--border);border-radius:9px;padding:0 8px;background:var(--surface);color:var(--text)}
 @media(max-width:600px){.admin-user-main{flex-wrap:wrap}.admin-user-info{flex-basis:65%}.admin-user-actions{justify-content:flex-start}.admin-user .account-status{display:inline-flex}.admin-filter{width:100%}.admin-search{flex:1;min-width:140px}}
+.clear-chat-button{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:9px;padding:8px;color:var(--muted);font-size:13px;font-weight:700;white-space:nowrap}
+.clear-chat-button:hover{color:#c0394d;background:var(--subtle)}
+.clear-chat-button:disabled{opacity:.5;cursor:not-allowed}
+@media(max-width:700px){.clear-chat-button span{display:none}}
 

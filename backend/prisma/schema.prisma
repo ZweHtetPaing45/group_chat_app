@@ -9,6 +9,11 @@ enum UserRole {
   member
   admin
 }
+model ChatState {
+  id Int @id
+  generation Int @default(0)
+  @@map("chat_state")
+}
 model User {
   id String @id @default(cuid()) @db.VarChar(32)
   username String @unique @db.VarChar(40)

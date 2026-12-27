@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { ChevronRight, LogOut, Menu, MessageCircle, MessagesSquare, PanelRight, Settings2, ShieldCheck, Users, UserCog } from 'lucide-react';
+import { ChevronRight, LogOut, Menu, MessageCircle, MessagesSquare, PanelRight, Settings2, ShieldCheck, Trash2, Users, UserCog } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Brand } from '../components/Brand';
 import { Avatar } from '../components/Avatar';
 import { Modal } from '../components/Modal';
+import { ClearChatDialog } from '../components/ClearChatDialog';
 import { ChatComposer } from '../components/ChatComposer';
 import { MessageList } from '../components/MessageList';
 import { toast } from '../components/Toast';
@@ -31,6 +32,7 @@ export function ChatPage() {
   const [drawer,setDrawer]=useState<'workspace'|'members'|null>(null);
   const [panel,setPanel]=useState(true);
   const [signingOut,setSigningOut]=useState(false);
+  const [clearGeneration,setClearGeneration]=useState<number|null>(null);
   const chat=useChat(preferences);
   useEffect(()=>{
     let active=true;
@@ -86,12 +88,14 @@ export function ChatPage() {
         <div className="header-group-icon"><MessageCircle size={21}/></div>
         <div className="header-title"><div className="breadcrumb">Workspace <ChevronRight size={12}/> Group chat</div><h1>{chat.group.name}</h1></div>
         <div className="header-actions"><span className={'connection '+(chat.connected?'is-connected':'')}><i/>{chat.connected?'Connected':'Connecting'}</span>
+          <button className="clear-chat-button" aria-label="Delete all messages" title="Delete all messages" disabled={chat.generation<0 || chat.loading}
+            onClick={()=>setClearGeneration(chat.generation)}><Trash2 size={18}/><span>Delete all</span></button>
           <button className="member-button" onClick={()=>{if(window.matchMedia('(max-width: 1050px)').matches)setDrawer('members');else setPanel(!panel);}} aria-label="Toggle member panel" title="Members"><Users size={18}/><span>{chat.group.memberCount}</span></button>
           <button className="icon-button desktop-panel-toggle" onClick={()=>setPanel(!panel)} aria-label="Toggle member panel"><PanelRight size={19}/></button>
         </div>
       </header>
       {chat.error && chat.messages.length>0 && <div className="error-banner" role="alert">{chat.error} <button onClick={()=>void chat.sync()}>Retry</button></div>}
-      <MessageList messages={chat.messages} userId={session.user.id} pending={chat.pending} loading={chat.loading} error={chat.error}
+      <MessageList messages={chat.messages} userId={session.user.id} canModerate={session.user.role==='admin'} pending={chat.pending} loading={chat.loading} error={chat.error}
         cursor={chat.cursor} olderLoading={chat.olderLoading} atBottom={chat.atBottom} setAtBottom={chat.setAtBottom} loadOlder={chat.loadOlder}
         retry={chat.retry} discard={chat.discard} sync={chat.sync} group={chat.group.name} onChange={chat.changeMessage}/>
       <div className="typing-line" aria-live="polite">{Object.values(chat.typing).length>0 && <><span className="typing-dots">•••</span> {Object.values(chat.typing).join(', ')} {Object.values(chat.typing).length===1?'is':'are'} typing</>}</div>
@@ -104,6 +108,7 @@ export function ChatPage() {
     {drawer==='members' && <Modal drawer title="Members" onClose={()=>setDrawer(null)}><MemberList members={chat.members}/></Modal>}
     {drawer==='workspace' && <Modal drawer title="Workspace" onClose={()=>setDrawer(null)}><div className="drawer-workspace">{workspace}</div></Modal>}
     {settingsOpen && preferences && <SettingsModal preferences={preferences} onChange={setPreferences} onClose={()=>setSettingsOpen(false)}/>}
+    {clearGeneration!==null && <ClearChatDialog generation={clearGeneration} onClose={()=>setClearGeneration(null)} onClear={chat.clearMessages}/>}
   </div>;
 }
 

@@ -1,4 +1,4 @@
-import type { ChatMessage, PublicUser, Preferences, ManagedUser, AccountPatch } from './models.js';
+import type { ChatMessage, ChatClear, PublicUser, Preferences, ManagedUser, AccountPatch } from './models.js';
 export interface Account extends PublicUser { passwordHash: string; isActive: boolean }
 export interface SessionRecord { id: string; userId: string; tokenHash: string; expiresAt: Date; revokedAt: Date | null }
 export interface Accounts {
@@ -22,12 +22,13 @@ export interface Sessions {
   revoke(id: string, hash: string): Promise<boolean>;
 }
 export interface Messages {
-  insert(senderId: string, clientId: string, content: string): Promise<{ message: ChatMessage; inserted: boolean }>;
-  history(cursor: {createdAt: string; id: string} | null, limit: number): Promise<ChatMessage[]>;
+  insert(senderId: string, clientId: string, content: string,generation:number): Promise<{ message: ChatMessage; inserted: boolean }>;
+  history(cursor: {createdAt: string; id: string} | null, limit: number): Promise<{rows:ChatMessage[];generation:number}>;
   byIds(ids:string[]):Promise<ChatMessage[]>;
   markRead(userId: string, ids: string[]): Promise<void>;
-  unread(userId: string): Promise<number>;
+  unread(userId: string): Promise<{count:number;generation:number}>;
   edit(userId:string,id:string,content:string,revision:number):Promise<{message:ChatMessage;changed:boolean}>;
   remove(userId:string,id:string,revision:number):Promise<{message:ChatMessage;changed:boolean}>;
+  clear(userId:string,generation:number):Promise<ChatClear>;
 }
 
