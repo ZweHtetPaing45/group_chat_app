@@ -1,0 +1,17 @@
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.afterEvaluate {
+            def android = project.extensions.getByName('android')
+            def required = ['COMMONS_KEYSTORE_FILE', 'COMMONS_KEYSTORE_PASSWORD', 'COMMONS_KEY_ALIAS', 'COMMONS_KEY_PASSWORD']
+            if (required.any { !System.getenv(it) }) {
+                throw new GradleException('Release signing environment variables are required.')
+            }
+            def signing = android.signingConfigs.maybeCreate('commonsRelease')
+            signing.storeFile = project.file(System.getenv('COMMONS_KEYSTORE_FILE'))
+            signing.storePassword = System.getenv('COMMONS_KEYSTORE_PASSWORD')
+            signing.keyAlias = System.getenv('COMMONS_KEY_ALIAS')
+            signing.keyPassword = System.getenv('COMMONS_KEY_PASSWORD')
+            android.buildTypes.release.signingConfig = signing
+        }
+    }
+}

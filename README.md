@@ -170,3 +170,9 @@ Input validation, request limits, Helmet, origin checks and parameterized Prisma
 
 The production container omits development and optional dependencies. The current Prisma 6 CLI dependency tree has npm audit advisories for `deepmerge-ts` and `effect`. These packages are used by the trusted build and migration tooling and are excluded from the runtime image. Review the advisories and plan a Prisma major-version upgrade when validating your deployment. Run `npm audit --omit=dev --omit=optional` to check the runtime dependency set.
 
+## Mobile applications
+
+The Expo workspace in [mobile/README.md](mobile/README.md) contains the Android and iOS clients, build instructions, signing guidance and push notification setup. Both clients use the existing backend and MySQL database.
+
+Account settings includes password change. The protected `POST /api/account/password` endpoint verifies the current password and revokes all sessions after a successful change. Native clients use rotating refresh tokens through `/api/mobile/auth` and store them in the device keychain.
+

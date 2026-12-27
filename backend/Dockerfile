@@ -4,6 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-cert
 COPY package*.json ./
 COPY backend/package.json backend/package.json
 COPY frontend/package.json frontend/package.json
+COPY mobile/package.json mobile/package.json
 RUN npm ci --workspace backend --include-workspace-root
 COPY backend ./backend
 RUN npm run build -w backend
@@ -13,6 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-cert
 COPY package*.json ./
 COPY backend/package.json backend/package.json
 COPY frontend/package.json frontend/package.json
+COPY mobile/package.json mobile/package.json
 ENV PRISMA_SKIP_POSTINSTALL_GENERATE=true
 RUN npm ci --omit=dev --omit=optional --workspace backend --include-workspace-root
 FROM node:22-bookworm-slim AS runtime

@@ -259,4 +259,6 @@ button{border:0;background:none;color:inherit}
 .clear-chat-button:hover{color:#c0394d;background:var(--subtle)}
 .clear-chat-button:disabled{opacity:.5;cursor:not-allowed}
 @media(max-width:700px){.clear-chat-button span{display:none}}
+.password-field{display:grid;gap:6px}
+.password-visibility{display:inline-flex;align-items:center;gap:7px;justify-self:start;margin:6px 0}
 

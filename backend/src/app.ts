@@ -9,17 +9,19 @@ import { join } from 'node:path';
 import type { AuthService } from './application/auth.js';
 import type { ChatService } from './application/chat.js';
 import type { AccountAdminService } from './application/account-admin.js';
+import type { PasswordChangeService } from './application/password-change.js';
+import type { PushDeviceService } from './application/push-devices.js';
 import type { Accounts } from './domain/repositories.js';
 import type { Realtime } from './infrastructure/socket.js';
 import { AppError } from './domain/models.js';
 import { errorHandler } from './presentation/errors.js';
 import { loginSchema, sendSchema, readSchema, settingsSchema, historySchema, cursorSchema, createAccountSchema,
-  idSchema,editMessageSchema,messageRevisionSchema,updateAccountSchema,resetPasswordSchema,resolveMessagesSchema,clearMessagesSchema } from './presentation/validation.js';
+  idSchema,editMessageSchema,messageRevisionSchema,updateAccountSchema,resetPasswordSchema,resolveMessagesSchema,clearMessagesSchema,changePasswordSchema,mobileRefreshSchema,pushDeviceSchema,pushForegroundSchema } from './presentation/validation.js';
 import { config, production } from './shared/config.js';
 export interface Dependencies {
-  auth: AuthService; chat: ChatService; accounts: Accounts; realtime: Realtime; admin:AccountAdminService; health: () => Promise<unknown>;
+  auth: AuthService; chat: ChatService; accounts: Accounts; realtime: Realtime; admin:AccountAdminService; passwords:PasswordChangeService; push:PushDeviceService; health: () => Promise<unknown>;
 }
-export function createApp({auth,chat,accounts,realtime,admin,health}: Dependencies) {
+export function createApp({auth,chat,accounts,realtime,admin,passwords,push,health}: Dependencies) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy',config.TRUST_PROXY_HOPS);
@@ -58,6 +60,28 @@ export function createApp({auth,chat,accounts,realtime,admin,health}: Dependenci
   };
   app.get(['/api/health','/api/health/ready'],readiness);
   const authLimit = rateLimit({windowMs:15*60000,limit:30,standardHeaders:'draft-8',legacyHeaders:false});
+  // Native clients store rotating refresh secrets in the OS keychain. Browsers use HttpOnly cookies.
+  app.use('/api/mobile/auth',(req,res,next)=>{
+    if(req.get('origin') || req.headers.cookie || req.get('x-client-platform')!=='mobile') {
+      res.status(403).json({error:{code:'CLIENT_DENIED',message:'Native client required.'}});return;
+    }
+    next();
+  });
+  app.post('/api/mobile/auth/login',authLimit,async (req,res)=>{
+    const {login,password}=loginSchema.parse(req.body);
+    const result=await auth.login(login,password);
+    res.set('Cache-Control','no-store').json({user:result.user,accessToken:result.accessToken,refresh:result.refresh});
+  });
+  app.post('/api/mobile/auth/refresh',authLimit,async (req,res)=>{
+    const {refresh}=mobileRefreshSchema.parse(req.body);
+    const result=await auth.refresh(refresh);
+    res.set('Cache-Control','no-store').json({user:result.user,accessToken:result.accessToken,refresh:result.refresh});
+  });
+  app.post('/api/mobile/auth/logout',authLimit,async (req,res)=>{
+    const {refresh}=mobileRefreshSchema.parse(req.body);
+    const id=await auth.logout(refresh);if(id) realtime.disconnectSession(id);
+    res.status(204).end();
+  });
   app.post('/api/auth/login',authLimit,async (req,res)=>{
     const input=loginSchema.parse(req.body);
     setSession(res,await auth.login(input.login,input.password));
@@ -71,6 +95,26 @@ export function createApp({auth,chat,accounts,realtime,admin,health}: Dependenci
     res.clearCookie('refresh',cookieOptions).status(204).end();
   });
   app.get('/api/auth/me',protectedRoute,(_req,res)=>{res.json(res.locals.identity.user);});
+  app.post('/api/mobile/device',protectedRoute,async (req,res)=>{
+    const {token,foreground}=pushDeviceSchema.parse(req.body), {user,sessionId}=res.locals.identity;
+    await push.register(user.id,sessionId,token,foreground);res.status(204).end();
+  });
+  app.patch('/api/mobile/device/foreground',protectedRoute,async (req,res)=>{
+    const {active}=pushForegroundSchema.parse(req.body), {user,sessionId}=res.locals.identity;
+    await push.foreground(user.id,sessionId,active);res.status(204).end();
+  });
+  app.delete('/api/mobile/device',protectedRoute,async (_req,res)=>{
+    const {user,sessionId}=res.locals.identity;
+    await push.remove(user.id,sessionId);res.status(204).end();
+  });
+  app.post('/api/account/password',protectedRoute,rateLimit({windowMs:15*60000,limit:10,
+    keyGenerator:(_req,res)=>res.locals.identity.user.id,standardHeaders:'draft-8',legacyHeaders:false}),async (req,res)=>{
+    const {currentPassword,newPassword,confirmation}=changePasswordSchema.parse(req.body);
+    const id=res.locals.identity.user.id;
+    await passwords.change(id,currentPassword,newPassword,confirmation);
+    realtime.disconnectUser(id);
+    res.clearCookie('refresh',cookieOptions).status(204).end();
+  });
   app.get('/api/admin/users',protectedRoute,async (_req,res)=>{
     res.json(await admin.list(res.locals.identity.user));
   });

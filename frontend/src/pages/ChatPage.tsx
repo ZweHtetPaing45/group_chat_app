@@ -9,6 +9,7 @@ import { ChatComposer } from '../components/ChatComposer';
 import { MessageList } from '../components/MessageList';
 import { toast } from '../components/Toast';
 import { SettingsModal } from '../features/settings/SettingsModal';
+import { ChangePasswordModal } from '../features/settings/ChangePasswordModal';
 import { useChat } from '../features/chat/useChat';
 import { api, errorMessage, logout } from '../services/api';
 import { useSession } from '../stores/session';
@@ -29,6 +30,7 @@ export function ChatPage() {
   const session=useSession(s=>s.session)!;
   const [preferences,setPreferences]=useState<Preferences|null>(null);
   const [settingsOpen,setSettingsOpen]=useState(false);
+  const [passwordOpen,setPasswordOpen]=useState(false);
   const [drawer,setDrawer]=useState<'workspace'|'members'|null>(null);
   const [panel,setPanel]=useState(true);
   const [signingOut,setSigningOut]=useState(false);
@@ -107,7 +109,9 @@ export function ChatPage() {
     </aside>
     {drawer==='members' && <Modal drawer title="Members" onClose={()=>setDrawer(null)}><MemberList members={chat.members}/></Modal>}
     {drawer==='workspace' && <Modal drawer title="Workspace" onClose={()=>setDrawer(null)}><div className="drawer-workspace">{workspace}</div></Modal>}
-    {settingsOpen && preferences && <SettingsModal preferences={preferences} onChange={setPreferences} onClose={()=>setSettingsOpen(false)}/>}
+    {settingsOpen && preferences && <SettingsModal preferences={preferences} onChange={setPreferences} onClose={()=>setSettingsOpen(false)}
+      onPassword={()=>{setSettingsOpen(false);setPasswordOpen(true);}}/>}
+    {passwordOpen && <ChangePasswordModal onClose={()=>setPasswordOpen(false)}/>}
     {clearGeneration!==null && <ClearChatDialog generation={clearGeneration} onClose={()=>setClearGeneration(null)} onClear={chat.clearMessages}/>}
   </div>;
 }

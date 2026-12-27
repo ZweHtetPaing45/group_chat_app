@@ -21,6 +21,14 @@ export interface Sessions {
   rotate(id: string, oldHash: string, newHash: string): Promise<boolean>;
   revoke(id: string, hash: string): Promise<boolean>;
 }
+export interface PasswordChanges {
+  replace(userId:string,expectedHash:string,newHash:string):Promise<void>;
+}
+export interface PushDevices {
+  register(userId:string,sessionId:string,tokenHash:string,tokenCipher:string,foreground:boolean):Promise<void>;
+  foreground(userId:string,sessionId:string,active:boolean):Promise<void>;
+  remove(userId:string,sessionId:string):Promise<void>;
+}
 export interface Messages {
   insert(senderId: string, clientId: string, content: string,generation:number): Promise<{ message: ChatMessage; inserted: boolean }>;
   history(cursor: {createdAt: string; id: string} | null, limit: number): Promise<{rows:ChatMessage[];generation:number}>;

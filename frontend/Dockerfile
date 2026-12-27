@@ -3,6 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 COPY backend/package.json backend/package.json
 COPY frontend/package.json frontend/package.json
+COPY mobile/package.json mobile/package.json
 RUN npm ci --workspace frontend --include-workspace-root
 COPY frontend ./frontend
 RUN npm run build -w frontend

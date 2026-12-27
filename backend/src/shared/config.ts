@@ -12,6 +12,7 @@ const schema = z.object({
     catch { return false; }
   },'Provide a MySQL connection URL with a database name.'),
   JWT_SECRET: z.string().min(32),
+  EXPO_ACCESS_TOKEN: z.string().min(1).optional(),
   WEB_ORIGIN: z.string().url().default('http://localhost:5173'),
   REFRESH_DAYS: z.coerce.number().int().min(1).max(90).default(14),
   GROUP_NAME: z.string().min(1).max(80).default('Commons'),

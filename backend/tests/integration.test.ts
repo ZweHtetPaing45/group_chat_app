@@ -20,6 +20,9 @@ describe.skipIf(!url)('MySQL HTTP and realtime integration',()=>{
     const {AuthService}=await import('../src/application/auth.js');
     const {ChatService}=await import('../src/application/chat.js');
     const {AccountAdminService}=await import('../src/application/account-admin.js');
+    const {PasswordChangeService}=await import('../src/application/password-change.js');
+    const {PushDeviceService}=await import('../src/application/push-devices.js');
+    const {pushCrypto}=await import('../src/infrastructure/security/push-crypto.js');
     const {hashPassword}=await import('../src/infrastructure/security/tokens.js');
     const {JwtTokens,passwordService}=await import('../src/infrastructure/security/tokens.js');
     const {Realtime}=await import('../src/infrastructure/socket.js');
@@ -31,13 +34,16 @@ describe.skipIf(!url)('MySQL HTTP and realtime integration',()=>{
       ids.push(u.id);
     }
     const accounts=new infra.PrismaAccounts();
-    const auth=new AuthService(accounts,new infra.PrismaSessions(),new JwtTokens(process.env.JWT_SECRET),await passwordService(),14);
+    const verifier=await passwordService();
+    const auth=new AuthService(accounts,new infra.PrismaSessions(),new JwtTokens(process.env.JWT_SECRET),verifier,14);
+    const passwords=new PasswordChangeService(accounts,new infra.PrismaPasswordChanges(),verifier,hashPassword);
+    const push=new PushDeviceService(new infra.PrismaPushDevices(),pushCrypto(process.env.JWT_SECRET).protect);
     const chat=new ChatService(new infra.PrismaMessages());
     let app:ReturnType<typeof createApp>;
     server=createServer((req,res)=>app(req,res));sockets=new SocketServer(server,{cors:{origin,credentials:true}});
     const realtime=new Realtime(sockets,auth);realtime.start();
     const admin=new AccountAdminService(new infra.PrismaAccountAdministration(),hashPassword);
-    app=createApp({auth,chat,accounts,realtime,admin,health:()=>db.$queryRaw`SELECT 1`});
+    app=createApp({auth,chat,accounts,realtime,admin,passwords,push,health:()=>db.$queryRaw`SELECT 1`});
     await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   },30000);
   afterAll(async()=>{
@@ -203,5 +209,50 @@ describe.skipIf(!url)('MySQL HTTP and realtime integration',()=>{
       expect((await history(member)).messages).toEqual([]);
       expect(await db.user.count({where:{id:{in:ids},isActive:true}})).toBe(2);
     } finally {peers.forEach(p=>p.disconnect());}
+  },90000);
+  it('rotates native sessions, protects push tokens and revokes all sessions on password change',async()=>{
+    const http=request(server);
+    const native=(path:string)=>http.post('/api/mobile/auth/'+path).set('X-Client-Platform','mobile');
+    await native('login').set('Origin',origin).send({login:'b'+suffix,password}).expect(403);
+    const member=(await native('login').send({login:'b'+suffix,password}).expect(200)).body;
+    const other=(await native('login').send({login:'b'+suffix,password}).expect(200)).body;
+    const rotated=(await native('refresh').send({refresh:member.refresh}).expect(200)).body;
+    await native('refresh').send({refresh:member.refresh}).expect(401);
+    const bearer='Bearer '+rotated.accessToken;
+    const token='ExpoPushToken['+randomBytes(12).toString('hex')+']';
+    await http.post('/api/mobile/device').set('Authorization',bearer).send({token:'invalid',foreground:false}).expect(400);
+    await http.post('/api/mobile/device').set('Authorization',bearer).send({token,foreground:false}).expect(204);
+    const device=await db.pushDevice.findFirstOrThrow({where:{session:{userId:ids[1]}}});
+    expect(device.tokenCipher).not.toContain(token);
+    await http.patch('/api/mobile/device/foreground').set('Authorization',bearer).send({active:true}).expect(204);
+    expect((await db.pushDevice.findUniqueOrThrow({where:{id:device.id}})).foregroundUntil).toBeTruthy();
+    await http.patch('/api/mobile/device/foreground').set('Authorization',bearer).send({active:false}).expect(204);
+    const admin=(await native('login').send({login:'a'+suffix,password}).expect(200)).body;
+    const adminAuth='Bearer '+admin.accessToken;
+    const history=(await http.get('/api/messages').set('Authorization',adminAuth).expect(200)).body;
+    const message=(await http.post('/api/messages').set('Authorization',adminAuth)
+      .send({generation:history.generation,clientId:randomUUID(),content:'Push integration'}).expect(201)).body;
+    expect(await db.pushDelivery.count({where:{messageId:message.id,deviceId:device.id}})).toBe(1);
+    const payload={currentPassword:password,newPassword:'a new secure password '+suffix,confirmation:'a new secure password '+suffix};
+    await http.post('/api/account/password').set('Authorization',bearer).send({...payload,currentPassword:'wrong'}).expect(400);
+    await http.post('/api/account/password').set('Authorization',bearer).send({...payload,newPassword:'short',confirmation:'short'}).expect(400);
+    await http.post('/api/account/password').set('Authorization',bearer).send({...payload,confirmation:'mismatch'}).expect(400);
+    const address=server.address();if(!address || typeof address==='string')throw new Error('No address');
+    const peer=io('http://127.0.0.1:'+address.port,{auth:{token:other.accessToken},forceNew:true,reconnection:false});
+    try {
+      await new Promise<void>((resolve,reject)=>{peer.once('connect',resolve);peer.once('connect_error',reject);});
+      const disconnected=new Promise<void>(resolve=>peer.once('disconnect',()=>resolve()));
+      await http.post('/api/account/password').set('Authorization',bearer).send(payload).expect(204);
+      await disconnected;
+    } finally {peer.disconnect();}
+    await native('refresh').send({refresh:rotated.refresh}).expect(401);
+    await native('refresh').send({refresh:other.refresh}).expect(401);
+    await http.get('/api/auth/me').set('Authorization',bearer).expect(401);
+    await native('login').send({login:'b'+suffix,password}).expect(401);
+    const fresh=(await native('login').send({login:'b'+suffix,password:payload.newPassword}).expect(200)).body;
+    expect(await db.pushDevice.count({where:{session:{userId:ids[1]}}})).toBe(0);
+    await native('logout').send({refresh:fresh.refresh}).expect(204);
+    await native('refresh').send({refresh:fresh.refresh}).expect(401);
+    await native('logout').send({refresh:admin.refresh}).expect(204);
   },90000);
 });

@@ -6,7 +6,8 @@ FROM base AS build
 COPY package.json package-lock.json ./
 COPY backend/package.json ./backend/package.json
 COPY frontend/package.json ./frontend/package.json
-RUN npm ci --no-audit --no-fund
+COPY mobile/package.json ./mobile/package.json
+RUN npm ci --workspace backend --workspace frontend --include-workspace-root --no-audit --no-fund
 COPY backend ./backend
 COPY frontend ./frontend
 RUN npm run build
@@ -15,6 +16,7 @@ FROM base AS runtime-deps
 COPY package.json package-lock.json ./
 COPY backend/package.json ./backend/package.json
 COPY frontend/package.json ./frontend/package.json
+COPY mobile/package.json ./mobile/package.json
 ENV PRISMA_SKIP_POSTINSTALL_GENERATE=true
 RUN npm ci --omit=dev --workspace backend --include-workspace-root --no-audit --no-fund
 
@@ -23,6 +25,7 @@ WORKDIR /opt/migrations
 COPY package.json package-lock.json ./
 COPY backend/package.json ./backend/package.json
 COPY frontend/package.json ./frontend/package.json
+COPY mobile/package.json ./mobile/package.json
 ENV PRISMA_SKIP_POSTINSTALL_GENERATE=true
 RUN npm ci --omit=optional --workspace backend --include-workspace-root --no-audit --no-fund
 

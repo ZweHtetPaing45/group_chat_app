@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bell, Monitor, Palette, Volume2 } from 'lucide-react';
+import { Bell, KeyRound, Monitor, Palette, Volume2 } from 'lucide-react';
 import { Modal } from '../../components/Modal';
 import { api, errorMessage } from '../../services/api';
 import { requestDesktopPermission } from '../notifications/notifications';
@@ -8,7 +8,7 @@ import type { Preferences } from '../../types';
 function Toggle({checked,onChange,label,disabled}:{checked:boolean;onChange:()=>void;label:string;disabled:boolean}) {
   return <button type="button" className={'toggle '+(checked?'on':'')} role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={onChange}><span/></button>;
 }
-export function SettingsModal({preferences,onChange,onClose}:{preferences:Preferences;onChange:(p:Preferences)=>void;onClose:()=>void}) {
+export function SettingsModal({preferences,onChange,onClose,onPassword}:{preferences:Preferences;onChange:(p:Preferences)=>void;onClose:()=>void;onPassword:()=>void}) {
   const [busy,setBusy]=useState(false);
   async function save(patch:Partial<Preferences>) {
     setBusy(true);
@@ -22,6 +22,7 @@ export function SettingsModal({preferences,onChange,onClose}:{preferences:Prefer
   }
   return <Modal title="Preferences" onClose={onClose}>
     <p className="modal-description">Personalize your workspace experience.</p>
+    <button className="secondary-button password-visibility" onClick={onPassword}><KeyRound size={17}/> Change password</button>
     <div className="setting-row"><span className="setting-icon"><Volume2 size={19}/></span><div><strong>Notification sounds</strong><p>Play a sound when you’re away from the chat.</p></div>
       <Toggle label="Notification sounds" checked={preferences.soundEnabled} disabled={busy} onChange={()=>void save({soundEnabled:!preferences.soundEnabled})}/></div>
     <div className="setting-row"><span className="setting-icon"><Bell size={19}/></span><div><strong>Desktop notifications</strong><p>Show browser alerts when you’re away.</p></div>

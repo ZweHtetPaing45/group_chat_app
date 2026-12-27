@@ -1,5 +1,5 @@
 import { PrismaClient, Prisma } from '@prisma/client';
-import type { Accounts, Sessions, Messages, AccountAdministration } from '../../domain/repositories.js';
+import type { Accounts, Sessions, Messages, AccountAdministration, PasswordChanges, PushDevices } from '../../domain/repositories.js';
 import type { AccountPatch, ChatMessage, Preferences, ManagedUser } from '../../domain/models.js';
 import { AppError } from '../../domain/models.js';
 export const db = new PrismaClient();
@@ -44,6 +44,7 @@ async function adminTarget(tx:Tx,actorId:string,id?:string) {
 }
 async function revokeSessions(tx:Tx,id:string) {
   await tx.session.updateMany({where:{userId:id,revokedAt:null},data:{revokedAt:new Date()}});
+  await tx.pushDevice.deleteMany({where:{session:{userId:id}}});
 }
 const settingsSelect = { soundEnabled:true, desktopEnabled:true, theme:true } as const;
 function preferences(row: {soundEnabled:boolean;desktopEnabled:boolean;theme:string}): Preferences {
@@ -126,8 +127,45 @@ export class PrismaSessions implements Sessions {
     return r.count === 1;
   }
   async revoke(id: string, hash: string) {
-    const result=await db.session.updateMany({where:{id,tokenHash:hash,revokedAt:null},data:{revokedAt:new Date()}});
-    return result.count === 1;
+    return db.$transaction(async tx=>{
+      const result=await tx.session.updateMany({where:{id,tokenHash:hash,revokedAt:null},data:{revokedAt:new Date()}});
+      if(result.count===1) await tx.pushDevice.deleteMany({where:{sessionId:id}});
+      return result.count===1;
+    });
+  }
+}
+export class PrismaPushDevices implements PushDevices {
+  private async session(tx:Tx,userId:string,sessionId:string) {
+    await activeUser(tx,userId);
+    const session=await tx.session.findFirst({where:{id:sessionId,userId,revokedAt:null,expiresAt:{gt:new Date()}}});
+    if(!session) throw new AppError(401,'UNAUTHORIZED','Please sign in again.');
+  }
+  async register(userId:string,sessionId:string,tokenHash:string,tokenCipher:string,foreground:boolean) {
+    await db.$transaction(async tx=>{
+      await this.session(tx,userId,sessionId);
+      await tx.pushDevice.deleteMany({where:{tokenHash,sessionId:{not:sessionId}}});
+      const data={tokenHash,tokenCipher,foregroundUntil:foreground?new Date(Date.now()+60000):null};
+      await tx.pushDevice.upsert({where:{sessionId},create:{sessionId,...data},update:data});
+    });
+  }
+  async foreground(userId:string,sessionId:string,active:boolean) {
+    await db.$transaction(async tx=>{
+      await this.session(tx,userId,sessionId);
+      await tx.pushDevice.updateMany({where:{sessionId},data:{foregroundUntil:active?new Date(Date.now()+60000):null}});
+    });
+  }
+  async remove(userId:string,sessionId:string) {
+    await db.pushDevice.deleteMany({where:{sessionId,session:{userId}}});
+  }
+}
+export class PrismaPasswordChanges implements PasswordChanges {
+  async replace(userId:string,expectedHash:string,newHash:string) {
+    await db.$transaction(async tx=>{
+      const user=await activeUser(tx,userId);
+      if(user.passwordHash!==expectedHash) throw new AppError(409,'PASSWORD_CHANGED','Password changed elsewhere. Sign in again.');
+      await tx.user.update({where:{id:userId},data:{passwordHash:newHash}});
+      await revokeSessions(tx,userId);
+    });
   }
 }
 export class PrismaMessages implements Messages {
@@ -142,6 +180,9 @@ export class PrismaMessages implements Messages {
         return {message:message(existing,generation),inserted:false};
       }
       const row=await tx.message.create({data:{senderId,clientId,content},include:includeSender});
+      const devices=await tx.pushDevice.findMany({where:{session:{userId:{not:senderId},revokedAt:null,
+        expiresAt:{gt:new Date()},user:{isActive:true}}},select:{id:true}});
+      if(devices.length) await tx.pushDelivery.createMany({data:devices.map(d=>({messageId:row.id,deviceId:d.id})),skipDuplicates:true});
       return {message:message(row,generation),inserted:true};
     });
   }

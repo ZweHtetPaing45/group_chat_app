@@ -8,4 +8,11 @@ coverage/
 *.tsbuildinfo
 *.local.json
 .tmp/
+mobile/android/
+mobile/ios/
+mobile/.expo/
+mobile/artifacts/
+*.jks
+*.keystore
+!mobile/android/app/debug.keystore
 
