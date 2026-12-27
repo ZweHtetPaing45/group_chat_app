@@ -15,3 +15,11 @@ All routes use /api. POST /auth/login, /auth/refresh and /auth/logout manage ses
 ## Socket contract
 
 Connect with an access token in the Socket.IO auth object. Clients emit typing with a boolean. The server emits message:new, presence:update and typing:update. Messages are submitted via HTTP so retrying the same clientId is safe. On reconnect the client refreshes its token and reloads history.
+
+## Message and account management
+
+PATCH /messages/:id edits an owned message with content and revision. DELETE /messages/:id takes a revision and clears the content while retaining the message ID and deletion time. A stale revision returns 409. POST /messages/resolve refreshes loaded messages after reconnect. Socket events message:edited and message:deleted carry the updated message and revision.
+
+Administrators use GET and POST /admin/users, PATCH and DELETE /admin/users/:id, and POST /admin/users/:id/password. Account deletion anonymizes the user row, revokes sessions and preserves the message foreign keys and history. Deactivation and password reset also revoke sessions. Administrators cannot delete or deactivate themselves. The server disconnects affected sockets and emits user:deleted or user:deactivated to other clients. Account updates emit user:updated.
+
+Writes lock the acting account and relevant user rows in a consistent order where applicable. Message changes are serialized with the sender's account changes. Authorization is checked against current database state. The additive migration adds deletion and edit timestamps and message revisions.

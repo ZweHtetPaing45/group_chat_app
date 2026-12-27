@@ -17,6 +17,7 @@ model User {
   passwordHash String @map("password_hash") @db.VarChar(60)
   avatar String? @db.VarChar(500)
   isActive Boolean @default(true) @map("is_active")
+  deletedAt DateTime? @map("deleted_at") @db.DateTime(3)
   role UserRole @default(member)
   soundEnabled Boolean @default(true) @map("sound_enabled")
   desktopEnabled Boolean @default(false) @map("desktop_enabled")
@@ -34,6 +35,9 @@ model Message {
   clientId String @map("client_id") @db.VarChar(36)
   messageType String @default("text") @map("message_type") @db.VarChar(16)
   content String @db.Text
+  editedAt DateTime? @map("edited_at") @db.DateTime(3)
+  deletedAt DateTime? @map("deleted_at") @db.DateTime(3)
+  revision Int @default(0)
   createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.DateTime(3)
   sender User @relation(fields:[senderId], references:[id], onDelete: Restrict)

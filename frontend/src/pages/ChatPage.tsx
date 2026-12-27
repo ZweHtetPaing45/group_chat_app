@@ -68,7 +68,7 @@ export function ChatPage() {
       <div className="sidebar-label">GROUP DETAILS</div>
       <div className="detail-line"><Users size={17}/><span>{chat.group.memberCount} members</span></div>
       <div className="detail-line"><ShieldCheck size={17}/><span>Private workspace</span></div>
-      {latest && <div className="latest-card"><span>Latest message</span><strong>{latest.sender.id===session.user.id?'You':latest.sender.displayName}</strong><p>{latest.content}</p></div>}
+      {latest && <div className="latest-card"><span>Latest message</span><strong>{latest.sender.id===session.user.id?'You':latest.sender.displayName}</strong><p>{latest.deletedAt?'This message was deleted':latest.content}</p></div>}
     </div>
     <div className="sidebar-bottom">
       {session.user.role==='admin' && <Link className="sidebar-action" to="/admin"><UserCog size={18}/> User management</Link>}
@@ -93,7 +93,7 @@ export function ChatPage() {
       {chat.error && chat.messages.length>0 && <div className="error-banner" role="alert">{chat.error} <button onClick={()=>void chat.sync()}>Retry</button></div>}
       <MessageList messages={chat.messages} userId={session.user.id} pending={chat.pending} loading={chat.loading} error={chat.error}
         cursor={chat.cursor} olderLoading={chat.olderLoading} atBottom={chat.atBottom} setAtBottom={chat.setAtBottom} loadOlder={chat.loadOlder}
-        retry={chat.retry} discard={chat.discard} sync={chat.sync} group={chat.group.name}/>
+        retry={chat.retry} discard={chat.discard} sync={chat.sync} group={chat.group.name} onChange={chat.changeMessage}/>
       <div className="typing-line" aria-live="polite">{Object.values(chat.typing).length>0 && <><span className="typing-dots">•••</span> {Object.values(chat.typing).join(', ')} {Object.values(chat.typing).length===1?'is':'are'} typing</>}</div>
       <ChatComposer onSend={chat.send} onTyping={chat.sendTyping} disabled={chat.loading} group={chat.group.name}/>
     </main>

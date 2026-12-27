@@ -13,7 +13,8 @@ import type { Accounts } from './domain/repositories.js';
 import type { Realtime } from './infrastructure/socket.js';
 import { AppError } from './domain/models.js';
 import { errorHandler } from './presentation/errors.js';
-import { loginSchema, sendSchema, readSchema, settingsSchema, historySchema, cursorSchema, createAccountSchema } from './presentation/validation.js';
+import { loginSchema, sendSchema, readSchema, settingsSchema, historySchema, cursorSchema, createAccountSchema,
+  idSchema,editMessageSchema,messageRevisionSchema,updateAccountSchema,resetPasswordSchema,resolveMessagesSchema } from './presentation/validation.js';
 import { config, production } from './shared/config.js';
 export interface Dependencies {
   auth: AuthService; chat: ChatService; accounts: Accounts; realtime: Realtime; admin:AccountAdminService; health: () => Promise<unknown>;
@@ -78,6 +79,26 @@ export function createApp({auth,chat,accounts,realtime,admin,health}: Dependenci
     realtime.membersChanged();
     res.status(201).json(user);
   });
+  const adminLimit=rateLimit({windowMs:15*60000,limit:100,standardHeaders:'draft-8',legacyHeaders:false});
+  app.patch('/api/admin/users/:id',protectedRoute,adminLimit,async (req,res)=>{
+    const id=idSchema.parse(req.params.id), patch=updateAccountSchema.parse(req.body);
+    const user=await admin.update(res.locals.identity.user,id,patch);
+    if (patch.isActive===false) realtime.userDisabled(id,false);
+    else { if (patch.isActive!==undefined) realtime.disconnectUser(id); realtime.userChanged(user); }
+    res.json(user);
+  });
+  app.delete('/api/admin/users/:id',protectedRoute,adminLimit,async (req,res)=>{
+    const id=idSchema.parse(req.params.id);
+    const user=await admin.remove(res.locals.identity.user,id);
+    realtime.userDisabled(id,true);
+    res.json(user);
+  });
+  app.post('/api/admin/users/:id/password',protectedRoute,adminLimit,async (req,res)=>{
+    const id=idSchema.parse(req.params.id), {password}=resetPasswordSchema.parse(req.body);
+    await admin.resetPassword(res.locals.identity.user,id,password);
+    realtime.disconnectUser(id);
+    res.status(204).end();
+  });
   app.get('/api/group',protectedRoute,async (_req,res)=>{
     const members=await accounts.members();
     res.json({name:config.GROUP_NAME,memberCount:members.length});
@@ -105,6 +126,22 @@ export function createApp({auth,chat,accounts,realtime,admin,health}: Dependenci
     const result=await chat.send(res.locals.identity.user.id,clientId,content);
     if (result.inserted) realtime.publish(result.message);
     res.status(result.inserted?201:200).json(result.message);
+  });
+  app.post('/api/messages/resolve',protectedRoute,async (req,res)=>{
+    const {ids}=resolveMessagesSchema.parse(req.body);
+    res.json(await chat.resolve(ids));
+  });
+  app.patch('/api/messages/:id',protectedRoute,async (req,res)=>{
+    const id=idSchema.parse(req.params.id), {content,revision}=editMessageSchema.parse(req.body);
+    const result=await chat.edit(res.locals.identity.user.id,id,content,revision);
+    if (result.changed) realtime.edited(result.message);
+    res.json(result.message);
+  });
+  app.delete('/api/messages/:id',protectedRoute,async (req,res)=>{
+    const id=idSchema.parse(req.params.id), {revision}=messageRevisionSchema.parse(req.body);
+    const result=await chat.remove(res.locals.identity.user.id,id,revision);
+    if (result.changed) realtime.deleted(result.message);
+    res.json(result.message);
   });
   app.get('/api/settings',protectedRoute,async (_req,res)=>{res.json(await accounts.settings(res.locals.identity.user.id));});
   app.patch('/api/settings',protectedRoute,async (req,res)=>{

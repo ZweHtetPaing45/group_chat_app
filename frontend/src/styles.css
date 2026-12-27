@@ -237,4 +237,22 @@ button{border:0;background:none;color:inherit}
 .admin-hint{font-size:12px;color:var(--muted)}
 .admin-form-actions{display:flex;justify-content:flex-end;align-items:center;gap:9px;margin-top:12px}
 @media(max-width:500px){.admin-user{gap:8px;padding:12px}.account-status{display:none}.admin-top .brand{font-size:20px}}
+.message-actions,.message-edit>div,.admin-user-actions,.admin-filter,.admin-user-main{display:flex;align-items:center;gap:10px}
+.message-actions{margin:5px 2px 0;justify-content:flex-end}
+.message-actions button,.admin-user-actions button{display:inline-flex;align-items:center;gap:5px;color:var(--muted);font-size:12px;font-weight:600;padding:4px 7px;border-radius:6px}
+.message-actions button:hover,.admin-user-actions button:hover{background:var(--bg);color:var(--accent)}
+.message-edit{min-width:min(280px,100%);display:grid;gap:8px}
+.message-edit textarea{width:100%;min-height:80px;resize:vertical;border:1px solid var(--border);border-radius:10px;padding:10px;background:var(--surface);color:var(--text)}
+.message-edit>div{justify-content:flex-end}
+.message-edit .primary-button,.danger-button{padding:9px 14px}
+.own .bubble.deleted-message,.bubble.deleted-message{background:var(--surface);color:var(--muted);border:1px solid var(--border);font-style:italic}
+.danger-button{background:#b82d42;color:white;border-radius:10px;font-weight:700}
+.danger-button:disabled,.admin-user-actions button:disabled{opacity:.5;cursor:not-allowed}
+.admin-user{display:block}
+.admin-user-main{gap:12px}
+.admin-user-actions{justify-content:flex-end;flex-wrap:wrap;margin-top:8px}
+.admin-user-actions .text-danger{color:#c0394d}
+.admin-filter{flex-wrap:wrap}
+.admin-filter select{height:39px;border:1px solid var(--border);border-radius:9px;padding:0 8px;background:var(--surface);color:var(--text)}
+@media(max-width:600px){.admin-user-main{flex-wrap:wrap}.admin-user-info{flex-basis:65%}.admin-user-actions{justify-content:flex-start}.admin-user .account-status{display:inline-flex}.admin-filter{width:100%}.admin-search{flex:1;min-width:140px}}
 

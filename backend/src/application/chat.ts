@@ -7,6 +7,13 @@ export class ChatService {
     if (!clean || clean.length > 4000) throw new AppError(400, 'INVALID_MESSAGE', 'Message must contain 1–4000 characters.');
     return this.messages.insert(userId, clientId, clean);
   }
+  edit(userId:string,id:string,content:string,revision:number) {
+    const clean=content.trim();
+    if (!clean || clean.length>4000) throw new AppError(400,'INVALID_MESSAGE','Message must contain 1–4000 characters.');
+    return this.messages.edit(userId,id,clean,revision);
+  }
+  remove(userId:string,id:string,revision:number) { return this.messages.remove(userId,id,revision); }
+  resolve(ids:string[]) { return this.messages.byIds(ids); }
   async history(cursor: {createdAt: string; id: string} | null, limit: number) {
     const rows = await this.messages.history(cursor, limit + 1);
     const hasMore = rows.length > limit;

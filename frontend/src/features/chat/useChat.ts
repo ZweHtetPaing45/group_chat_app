@@ -8,7 +8,7 @@ import { toast } from '../../components/Toast';
 type Pending={clientId:string;content:string;failed:boolean};
 function merge(a:Message[],b:Message[]) {
   const map=new Map(a.map(m=>[m.id,m]));
-  for (const m of b) map.set(m.id,m);
+  for (const m of b) if (!map.has(m.id) || m.revision>=map.get(m.id)!.revision) map.set(m.id,m);
   return [...map.values()].sort((x,y)=>x.createdAt.localeCompare(y.createdAt)||x.id.localeCompare(y.id));
 }
 export function useChat(preferences:Preferences|null) {
@@ -33,6 +33,8 @@ export function useChat(preferences:Preferences|null) {
   const socket=useRef<ChatSocket|null>(null);
   const reading=useRef(true);
   const known=useRef(new Set<string>());
+  const changes=useRef(new Map<string,Message>());
+  const senders=useRef(new Map<string,Message['sender']>());
   const delivered=useRef(new Set<string>());
   const first=useRef(true);
   const loadingOlder=useRef(false);
@@ -43,6 +45,11 @@ export function useChat(preferences:Preferences|null) {
   const syncing=useRef(false);
   reading.current=atBottom && focused;
   const updateMessages=useCallback((rows:Message[])=>{
+    rows=rows.map(m=>{
+      const change=changes.current.get(m.id);
+      const latest=change && change.revision>m.revision?change:m;
+      return {...latest,sender:senders.current.get(latest.sender.id)??latest.sender};
+    });
     rows.forEach(m=>{
       known.current.add(m.id);
       if(m.sender.id===userId) delivered.current.add(m.clientId);
@@ -50,6 +57,15 @@ export function useChat(preferences:Preferences|null) {
     if(rows.some(m=>m.sender.id===userId)) setPending(old=>old.filter(p=>!delivered.current.has(p.clientId)));
     setMessages(old=>merge(old,rows));
   },[userId]);
+  const refreshLoaded=useCallback(async()=>{
+    const ids=[...known.current];
+    try {
+      for (let i=0;i<ids.length;i+=200) {
+        const {data}=await api.post<Message[]>('/messages/resolve',{ids:ids.slice(i,i+200)});
+        updateMessages(data);
+      }
+    } catch { /* The next reconnect will retry. */ }
+  },[updateMessages]);
   const refreshUnread=useCallback(async()=>{
     try { const {data}=await api.get<{count:number}>('/messages/unread'); setUnread(data.count); } catch { /* Retry on reconnect. */ }
   },[]);
@@ -103,7 +119,7 @@ export function useChat(preferences:Preferences|null) {
       }
       finally { renewing=false; }
     };
-    s.on('connect',()=>{if (!alive) return;setConnected(true);void sync();void loadMembers();});
+    s.on('connect',()=>{if (!alive) return;setConnected(true);void sync();void refreshLoaded();void loadMembers();});
     s.on('disconnect',reason=>{
       if (!alive) return;
       setConnected(false);setTyping({});
@@ -119,6 +135,31 @@ export function useChat(preferences:Preferences|null) {
       }
       setTyping(old=>{const next={...old};delete next[m.sender.id];return next;});
     });
+    const receiveChange=(m:Message)=>{
+      if(!alive)return;
+      const previous=changes.current.get(m.id);
+      if(!previous || previous.revision<m.revision) changes.current.set(m.id,m);
+      if(known.current.has(m.id)) updateMessages([m]);
+    };
+    s.on('message:edited',receiveChange);
+    s.on('message:deleted',m=>{
+      receiveChange(m);
+      void refreshUnread();
+    });
+    const disabled=({userId:id}:{userId:string})=>{
+      if (id===userId) {useSession.getState().clear();return;}
+      setMembers(old=>old.filter(m=>m.id!==id));void loadMembers();
+    };
+    s.on('user:deactivated',disabled);
+    s.on('user:deleted',e=>{
+      senders.current.set(e.userId,{id:e.userId,username:'~'+e.userId,displayName:'Deleted user',avatar:null});
+      setMessages(old=>old.map(m=>m.sender.id===e.userId?{...m,sender:senders.current.get(e.userId)!}:m));
+      disabled(e);
+    });
+    s.on('user:updated',sender=>{
+      senders.current.set(sender.id,sender);
+      setMessages(old=>old.map(m=>m.sender.id===sender.id?{...m,sender}:m));
+    });
     s.on('presence:update',e=>setMembers(old=>old.map(m=>m.id===e.userId?{...m,online:e.online}:m)));
     s.on('members:changed',()=>void loadMembers());
     s.on('typing:update',e=>{
@@ -129,7 +170,7 @@ export function useChat(preferences:Preferences|null) {
     // Renew before the 10-minute access token expires.
     const interval=window.setInterval(()=>void renew(),8*60000);
     return ()=>{alive=false;clearInterval(interval);clearTimeout(retryTimer);s.removeAllListeners();s.disconnect();socket.current=null;};
-  },[userId,sync,loadMembers,refreshUnread,updateMessages]);
+  },[userId,sync,loadMembers,refreshUnread,updateMessages,refreshLoaded]);
   useEffect(()=>{
     if (!reading.current || !messages.length || !userId) return;
     const timer=window.setTimeout(async()=>{
@@ -138,7 +179,7 @@ export function useChat(preferences:Preferences|null) {
       readBusy.current=true;
       try {
         // Repeated writes are idempotent. The server ignores existing receipts.
-        const ids=messages.filter(m=>m.sender.id!==userId && !readIds.current.has(m.id)).map(m=>m.id);
+        const ids=messages.filter(m=>!m.deletedAt && m.sender.id!==userId && !readIds.current.has(m.id)).map(m=>m.id);
         for(let i=0;i<ids.length;i+=200) {
           const batch=ids.slice(i,i+200);
           await api.post('/messages/read',{messageIds:batch});
@@ -174,8 +215,19 @@ export function useChat(preferences:Preferences|null) {
     socket.current?.emit('typing',false);
     void deliver({clientId:crypto.randomUUID(),content:content.trim(),failed:false});
   }
+  async function changeMessage(m:Message,content:string|null) {
+    try {
+      const {data}=content===null
+        ? await api.delete<Message>('/messages/'+m.id,{data:{revision:m.revision}})
+        : await api.patch<Message>('/messages/'+m.id,{content,revision:m.revision});
+      updateMessages([data]);return true;
+    } catch(err) {
+      toast(errorMessage(err,'Unable to update the message.'),'error');
+      void refreshLoaded();return false;
+    }
+  }
   const sendTyping=useCallback((value:boolean)=>{if(socket.current?.connected) socket.current.emit('typing',value);},[]);
   return {messages,members,group,cursor,unread,connected,loading,olderLoading,error,pending,typing,atBottom,setAtBottom,loadOlder,send,
-    retry:(item:Pending)=>void deliver(item),discard:(id:string)=>setPending(old=>old.filter(p=>p.clientId!==id)),sendTyping,sync,loadMembers};
+    retry:(item:Pending)=>void deliver(item),discard:(id:string)=>setPending(old=>old.filter(p=>p.clientId!==id)),sendTyping,sync,loadMembers,changeMessage};
 }
 

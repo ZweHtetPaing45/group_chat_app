@@ -5,7 +5,19 @@ export class Realtime {
   constructor(private io: Server, private auth: AuthService) {}
   online(id: string) { return (this.connections.get(id)?.size ?? 0) > 0; }
   publish(message: unknown) { this.io.emit('message:new', message); }
+  edited(message:unknown) { this.io.emit('message:edited',message); }
+  deleted(message:unknown) { this.io.emit('message:deleted',message); }
   membersChanged() { this.io.emit('members:changed'); }
+  userChanged(user:{id:string;username:string;displayName:string;avatar:string|null}) {
+    this.io.emit('user:updated',{id:user.id,username:user.username,displayName:user.displayName,avatar:user.avatar});
+    this.membersChanged();
+  }
+  userDisabled(id:string,deleted:boolean) {
+    this.io.emit(deleted?'user:deleted':'user:deactivated',{userId:id});
+    this.membersChanged();
+    this.disconnectUser(id);
+  }
+  disconnectUser(id:string) { this.io.in('user:'+id).disconnectSockets(true); }
   disconnectSession(id: string) { this.io.in('session:' + id).disconnectSockets(true); }
   start() {
     this.io.use(async (socket, next) => {
@@ -22,6 +34,8 @@ export class Realtime {
       const sockets = this.connections.get(user.id) ?? new Set<string>();
       sockets.add(socket.id); this.connections.set(user.id,sockets);
       void socket.join('session:' + sessionId);
+      void socket.join('user:' + user.id);
+      void this.auth.authenticate(socket.handshake.auth.token as string).catch(()=>socket.disconnect(true));
       if (!wasOnline) this.io.emit('presence:update',{userId:user.id,online:true});
       const expiry = setTimeout(()=>socket.disconnect(true),Math.max(0,expiresAt-Date.now()));
       // Account changes made by the administrator invalidate existing connections.

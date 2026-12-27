@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { ArrowDown, MessageCircle, RefreshCw, Trash2 } from 'lucide-react';
 import type { Message } from '../types';
 import { Avatar } from './Avatar';
+import { MessageItem } from './MessageItem';
 type Pending={clientId:string;content:string;failed:boolean};
 function day(value:string) {
   const d=new Date(value), today=new Date(), yesterday=new Date();yesterday.setDate(today.getDate()-1);
@@ -10,9 +11,10 @@ function day(value:string) {
   return d.toLocaleDateString(undefined,{month:'long',day:'numeric',year:'numeric'});
 }
 const time=(value:string)=>new Date(value).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
-export function MessageList({messages,userId,pending,loading,error,cursor,olderLoading,atBottom,setAtBottom,loadOlder,retry,discard,sync,group}:{
+export function MessageList({messages,userId,pending,loading,error,cursor,olderLoading,atBottom,setAtBottom,loadOlder,retry,discard,sync,group,onChange}:{
   messages:Message[];userId:string;pending:Pending[];loading:boolean;error:string;cursor:string|null;olderLoading:boolean;
   atBottom:boolean;setAtBottom:(v:boolean)=>void;loadOlder:()=>Promise<boolean>;retry:(p:Pending)=>void;discard:(id:string)=>void;sync:()=>Promise<void>;group:string;
+  onChange:(message:Message,content:string|null)=>Promise<boolean>;
 }) {
   const scroller=useRef<HTMLDivElement>(null);
   const preserve=useRef<{height:number;top:number}|null>(null);
@@ -45,8 +47,7 @@ export function MessageList({messages,userId,pending,loading,error,cursor,olderL
         return <div key={m.id}>{showDay && <div className="date-divider"><span/>{date}<span/></div>}
           <div className={'message-row '+(own?'own':'')}>
             {!own && <Avatar person={m.sender}/>}
-            <div className="message-body"><div className="message-meta"><strong>{own?'You':m.sender.displayName}</strong><time dateTime={m.createdAt}>{time(m.createdAt)}</time></div>
-              <div className="bubble">{m.content}</div></div>
+            <MessageItem message={m} own={own} time={time(m.createdAt)} onChange={onChange}/>
           </div>
         </div>;
       })}

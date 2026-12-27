@@ -3,6 +3,11 @@ import { refreshSession } from './api';
 import type { Message } from '../types';
 export interface ServerEvents {
   'message:new': (message:Message)=>void;
+  'message:edited': (message:Message)=>void;
+  'message:deleted': (message:Message)=>void;
+  'user:deleted': (event:{userId:string})=>void;
+  'user:deactivated': (event:{userId:string})=>void;
+  'user:updated': (event:Message['sender'])=>void;
   'presence:update': (event:{userId:string;online:boolean})=>void;
   'typing:update': (event:{userId:string;displayName:string;typing:boolean})=>void;
   'members:changed': ()=>void;

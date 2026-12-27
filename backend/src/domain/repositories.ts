@@ -1,4 +1,4 @@
-import type { ChatMessage, PublicUser, Preferences, ManagedUser } from './models.js';
+import type { ChatMessage, PublicUser, Preferences, ManagedUser, AccountPatch } from './models.js';
 export interface Account extends PublicUser { passwordHash: string; isActive: boolean }
 export interface SessionRecord { id: string; userId: string; tokenHash: string; expiresAt: Date; revokedAt: Date | null }
 export interface Accounts {
@@ -10,10 +10,13 @@ export interface Accounts {
 }
 export interface AccountAdministration {
   list(): Promise<ManagedUser[]>;
-  create(input: {username:string; displayName:string; email:string; passwordHash:string}): Promise<ManagedUser>;
+  create(actorId:string,input: {username:string; displayName:string; email:string; passwordHash:string}): Promise<ManagedUser>;
+  update(actorId:string,id:string,patch:AccountPatch):Promise<ManagedUser>;
+  remove(actorId:string,id:string,passwordHash:string):Promise<ManagedUser>;
+  resetPassword(actorId:string,id:string,passwordHash:string):Promise<void>;
 }
 export interface Sessions {
-  create(userId: string, tokenHash: string, expiresAt: Date): Promise<SessionRecord>;
+  create(userId: string, tokenHash: string, expiresAt: Date, passwordHash:string): Promise<SessionRecord>;
   find(id: string): Promise<SessionRecord | null>;
   rotate(id: string, oldHash: string, newHash: string): Promise<boolean>;
   revoke(id: string, hash: string): Promise<boolean>;
@@ -21,7 +24,10 @@ export interface Sessions {
 export interface Messages {
   insert(senderId: string, clientId: string, content: string): Promise<{ message: ChatMessage; inserted: boolean }>;
   history(cursor: {createdAt: string; id: string} | null, limit: number): Promise<ChatMessage[]>;
+  byIds(ids:string[]):Promise<ChatMessage[]>;
   markRead(userId: string, ids: string[]): Promise<void>;
   unread(userId: string): Promise<number>;
+  edit(userId:string,id:string,content:string,revision:number):Promise<{message:ChatMessage;changed:boolean}>;
+  remove(userId:string,id:string,revision:number):Promise<{message:ChatMessage;changed:boolean}>;
 }
 

@@ -16,7 +16,7 @@ export class AuthService {
     if (!user || !user.isActive || !valid) throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid username or password.');
     const secret = this.tokens.secret();
     const expiresAt = new Date(Date.now() + this.refreshDays * 86400000);
-    const session = await this.sessions.create(user.id, this.tokens.hash(secret), expiresAt);
+    const session = await this.sessions.create(user.id, this.tokens.hash(secret), expiresAt,user.passwordHash);
     return { user: publicUser(user), accessToken: this.tokens.issue(user.id, session.id), refresh: session.id + '.' + secret, expiresAt };
   }
   async refresh(cookie: string) {
