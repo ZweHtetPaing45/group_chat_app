@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 COPY backend/package.json backend/package.json
 COPY frontend/package.json frontend/package.json
-RUN npm ci
+RUN npm ci --workspace frontend --include-workspace-root
 COPY frontend ./frontend
 RUN npm run build -w frontend
 FROM nginxinc/nginx-unprivileged:1.27-alpine

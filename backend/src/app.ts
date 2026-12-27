@@ -3,6 +3,9 @@ import helmet from 'helmet';
 import cors from 'cors';
 import { rateLimit } from 'express-rate-limit';
 import { parse } from 'cookie';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import type { AuthService } from './application/auth.js';
 import type { ChatService } from './application/chat.js';
 import type { AccountAdminService } from './application/account-admin.js';
@@ -19,7 +22,11 @@ export function createApp({auth,chat,accounts,realtime,admin,health}: Dependenci
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy',config.TRUST_PROXY_HOPS);
-  app.use(helmet());
+  app.use(helmet({contentSecurityPolicy:{directives:{
+    connectSrc:["'self'",config.WEB_ORIGIN.replace(/^http/,'ws')],
+    imgSrc:["'self'",'data:','https:'],
+    styleSrc:["'self'","'unsafe-inline'"],
+  }}}));
   app.use(cors({origin:config.WEB_ORIGIN,credentials:true}));
   app.use(express.json({limit:'20kb'}));
   app.use('/api',rateLimit({windowMs:60000,limit:300,standardHeaders:'draft-8',legacyHeaders:false}));
@@ -42,7 +49,13 @@ export function createApp({auth,chat,accounts,realtime,admin,health}: Dependenci
     res.cookie('refresh',result.refresh,{...cookieOptions,expires:result.expiresAt});
     res.json({user:result.user,accessToken:result.accessToken});
   };
-  app.get('/api/health',async (_req,res)=>{ await health(); res.json({status:'ok'}); });
+  app.get('/api/health/live',(_req,res)=>{res.json({status:'ok'});});
+  const readiness:RequestHandler=async (_req,res)=>{
+    try { await health(); }
+    catch { throw new AppError(503,'DATABASE_UNAVAILABLE','Database is unavailable.'); }
+    res.json({status:'ok'});
+  };
+  app.get(['/api/health','/api/health/ready'],readiness);
   const authLimit = rateLimit({windowMs:15*60000,limit:30,standardHeaders:'draft-8',legacyHeaders:false});
   app.post('/api/auth/login',authLimit,async (req,res)=>{
     const input=loginSchema.parse(req.body);
@@ -97,6 +110,18 @@ export function createApp({auth,chat,accounts,realtime,admin,health}: Dependenci
   app.patch('/api/settings',protectedRoute,async (req,res)=>{
     res.json(await accounts.updateSettings(res.locals.identity.user.id,settingsSchema.parse(req.body)));
   });
+  if (config.SERVE_FRONTEND) {
+    const directory=fileURLToPath(new URL('../../frontend/dist/',import.meta.url));
+    const index=join(directory,'index.html');
+    if (!existsSync(index)) throw new Error('Frontend build is missing. Build the frontend before starting the server.');
+    app.use(express.static(directory,{index:false}));
+    app.use((req,res,next)=>{
+      if (req.method==='GET' && req.path!=='/api' && !req.path.startsWith('/api/') && req.accepts('html')) {
+        res.sendFile(index); return;
+      }
+      next();
+    });
+  }
   app.use((_req,res)=>{res.status(404).json({error:{code:'NOT_FOUND',message:'Not found.'}});});
   app.use(errorHandler);
   return app;

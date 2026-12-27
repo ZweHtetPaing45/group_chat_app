@@ -51,6 +51,9 @@ describe.skipIf(!url)('MySQL HTTP and realtime integration',()=>{
   },30000);
   it('authenticates, persists before broadcasting, deduplicates, reads and revokes',async()=>{
     const http=request(server);
+    await http.get('/api/health/live').expect(200);
+    await http.get('/api/health/ready').expect(200);
+    await http.get('/api/health').expect(200);
     await http.get('/api/messages').expect(401);
     await http.post('/api/auth/login').send({login:'x',password}).expect(403);
     await http.post('/api/auth/login').set('Origin',origin).send({login:'a'+suffix,password:'wrong'}).expect(401);

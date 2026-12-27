@@ -12,6 +12,8 @@ A private, single-room group chat built with React, TypeScript, Express, Socket.
 
 ## Architecture
 
+For a free-tier HTTPS deployment with MySQL and Socket.IO, see the [Railway deployment guide](deploy/railway/README.md).
+
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model and transport contract.
 
 The backend separates domain contracts, application use cases, Prisma and security adapters, and HTTP/Socket.IO presentation. Dependencies are assembled in `backend/src/server.ts`. The frontend separates pages, reusable components, API and socket services, session state and chat features.
@@ -94,7 +96,18 @@ Docker Compose runs MySQL, a one-shot migration job, the backend and an unprivil
 
    Append `--update` to the command for explicit account changes. Restrict access to the file and Docker daemon.
 
+   Grant the first account administrator access using its username from the private seed file.
+
+   ```sh
+   docker compose run --rm --no-deps migrate \
+     ./node_modules/.bin/tsx backend/prisma/grant-admin.ts YOUR_ADMIN_USERNAME
+   ```
+
+   Sign in with that account and select **User management** to create members. The migration image provides the administrator command without exposing a public registration endpoint.
+
 5. Verify `/api/health` through the public origin. Back up the `mysql_data` volume using a database backup procedure and test restoration. Deploy updates by rebuilding and rerunning migrations. Do not remove the volume unless you intend to delete the database.
+
+   `/api/health/live` checks the backend process. `/api/health/ready` and `/api/health` check MySQL connectivity. The frontend container exposes `/healthz` internally.
 
 For non-container production builds, run `npm run build`, apply migrations with `npm run migrate -w backend`, and start the backend with `npm run start -w backend`. Serve `frontend/dist` behind a TLS reverse proxy that routes `/api/` and `/socket.io/` to the backend. Set `NODE_ENV=production`, `DATABASE_URL`, `JWT_SECRET` and `WEB_ORIGIN`. Set `TRUST_PROXY_HOPS` only to the number of trusted proxies between the client and the backend. The Compose setup uses one trusted Nginx hop.
 

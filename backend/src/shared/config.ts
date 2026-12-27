@@ -6,6 +6,7 @@ const schema = z.object({
   NODE_ENV: z.enum(['development','test','production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
+  SERVE_FRONTEND: z.enum(['true','false']).default('false').transform(value=>value==='true'),
   DATABASE_URL: z.string().refine(value=>{
     try { const url=new URL(value); return url.protocol==='mysql:' && !!url.hostname && url.pathname.length>1; }
     catch { return false; }
@@ -25,4 +26,5 @@ if (!result.success) {
 export const config = result.data;
 export const production = config.NODE_ENV === 'production';
 if (production && !config.WEB_ORIGIN.startsWith('https://')) throw new Error('Production WEB_ORIGIN must use HTTPS.');
+if (new URL(config.WEB_ORIGIN).origin!==config.WEB_ORIGIN) throw new Error('WEB_ORIGIN must be an origin without a path or trailing slash.');
 
