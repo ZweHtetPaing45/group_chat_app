@@ -1,0 +1,101 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createServer, type Server as HttpServer } from 'node:http';
+import { Server as SocketServer } from 'socket.io';
+import { io, type Socket } from 'socket.io-client';
+import request from 'supertest';
+import bcrypt from 'bcrypt';
+import type { PrismaClient } from '@prisma/client';
+const url=process.env.TEST_DATABASE_URL;
+describe.skipIf(!url)('MySQL HTTP and realtime integration',()=>{
+  let db:PrismaClient, server:HttpServer, sockets:SocketServer, client:Socket;
+  const ids:string[]=[];
+  const origin='http://localhost:5173';
+  const suffix=randomBytes(5).toString('hex');
+  const password='test-'+randomBytes(16).toString('hex');
+  beforeAll(async()=>{
+    process.env.DATABASE_URL=url;process.env.JWT_SECRET=randomBytes(48).toString('hex');
+    process.env.WEB_ORIGIN=origin;process.env.NODE_ENV='test';
+    const infra=await import('../src/infrastructure/database/prisma.js');
+    const {AuthService}=await import('../src/application/auth.js');
+    const {ChatService}=await import('../src/application/chat.js');
+    const {AccountAdminService}=await import('../src/application/account-admin.js');
+    const {hashPassword}=await import('../src/infrastructure/security/tokens.js');
+    const {JwtTokens,passwordService}=await import('../src/infrastructure/security/tokens.js');
+    const {Realtime}=await import('../src/infrastructure/socket.js');
+    const {createApp}=await import('../src/app.js');
+    db=infra.db;
+    const hash=await bcrypt.hash(password,12);
+    for(const n of ['a','b']) {
+      const u=await db.user.create({data:{username:n+suffix,displayName:'Test '+n,email:n+suffix+'@example.com',passwordHash:hash,role:n==='a'?'admin':'member'}});
+      ids.push(u.id);
+    }
+    const accounts=new infra.PrismaAccounts();
+    const auth=new AuthService(accounts,new infra.PrismaSessions(),new JwtTokens(process.env.JWT_SECRET),await passwordService(),14);
+    const chat=new ChatService(new infra.PrismaMessages());
+    let app:ReturnType<typeof createApp>;
+    server=createServer((req,res)=>app(req,res));sockets=new SocketServer(server,{cors:{origin,credentials:true}});
+    const realtime=new Realtime(sockets,auth);realtime.start();
+    const admin=new AccountAdminService(new infra.PrismaAccountAdministration(),hashPassword);
+    app=createApp({auth,chat,accounts,realtime,admin,health:()=>db.$queryRaw`SELECT 1`});
+    await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  },30000);
+  afterAll(async()=>{
+    client?.disconnect();
+    if(sockets) await new Promise<void>(resolve=>sockets.close(()=>resolve()));
+    if(db) {
+      await db.message.deleteMany({where:{senderId:{in:ids}}});
+      await db.user.deleteMany({where:{id:{in:ids}}});
+      await db.$disconnect();
+    }
+  },30000);
+  it('authenticates, persists before broadcasting, deduplicates, reads and revokes',async()=>{
+    const http=request(server);
+    await http.get('/api/messages').expect(401);
+    await http.post('/api/auth/login').send({login:'x',password}).expect(403);
+    await http.post('/api/auth/login').set('Origin',origin).send({login:'a'+suffix,password:'wrong'}).expect(401);
+    const a=await http.post('/api/auth/login').set('Origin',origin).send({login:'a'+suffix,password}).expect(200);
+    const b=await http.post('/api/auth/login').set('Origin',origin).send({login:'b'+suffix+'@example.com',password}).expect(200);
+    const cookie=(a.headers['set-cookie'] as unknown as string[])[0].split(';')[0];
+    const authA='Bearer '+a.body.accessToken, authB='Bearer '+b.body.accessToken;
+    const newUser={username:'c'+suffix,displayName:'New member',email:'c'+suffix+'@example.com',password};
+    await http.get('/api/admin/users').set('Authorization',authB).expect(403);
+    await http.post('/api/admin/users').set('Authorization',authB).send(newUser).expect(403);
+    await http.post('/api/admin/users').set('Authorization',authA).send({...newUser,role:'admin'}).expect(400);
+    const created=await http.post('/api/admin/users').set('Authorization',authA).send(newUser).expect(201);
+    ids.push(created.body.id);
+    expect(created.body.role).toBe('member');
+    expect(created.body).not.toHaveProperty('passwordHash');
+    await http.post('/api/admin/users').set('Authorization',authA).send(newUser).expect(409);
+    await http.get('/api/admin/users').set('Authorization',authA).expect(200);
+    await http.post('/api/auth/login').set('Origin',origin).send({login:newUser.username,password}).expect(200);
+    const address=server.address(); if(!address || typeof address==='string') throw new Error('No address');
+    client=io('http://127.0.0.1:'+address.port,{auth:{token:b.body.accessToken},extraHeaders:{Origin:origin},forceNew:true,reconnection:false});
+    await new Promise<void>((resolve,reject)=>{client.once('connect',resolve);client.once('connect_error',reject);});
+    const event=new Promise<{id:string}>(resolve=>client.once('message:new',resolve));
+    const clientId=randomUUID();
+    const sent=await http.post('/api/messages').set('Authorization',authA).send({clientId,content:'Hello integration'}).expect(201);
+    expect((await event).id).toBe(sent.body.id);
+    expect(await db.message.findUnique({where:{id:sent.body.id}})).not.toBeNull();
+    const duplicate=await http.post('/api/messages').set('Authorization',authA).send({clientId,content:'Hello integration'}).expect(200);
+    expect(duplicate.body.id).toBe(sent.body.id);
+    await http.post('/api/messages').set('Authorization',authA).send({clientId,content:'Different'}).expect(409);
+    const unread=await http.get('/api/messages/unread').set('Authorization',authB).expect(200);
+    expect(unread.body.count).toBeGreaterThan(0);
+    await http.post('/api/messages/read').set('Authorization',authB).send({messageIds:[sent.body.id]}).expect(204);
+    const page=await http.get('/api/messages?limit=1').set('Authorization',authB).expect(200);
+    expect(page.body.messages[0].id).toBe(sent.body.id);
+    const second=await http.post('/api/messages').set('Authorization',authA).send({clientId:randomUUID(),content:'Second message'}).expect(201);
+    const latest=await http.get('/api/messages?limit=1').set('Authorization',authB).expect(200);
+    expect(latest.body.messages[0].id).toBe(second.body.id);
+    const older=await http.get('/api/messages').query({limit:1,cursor:latest.body.nextCursor}).set('Authorization',authB).expect(200);
+    expect(older.body.messages[0].id).toBe(sent.body.id);
+    await http.patch('/api/settings').set('Authorization',authB).send({theme:'dark'}).expect(200);
+    const rotated=await http.post('/api/auth/refresh').set('Origin',origin).set('Cookie',cookie).expect(200);
+    await http.post('/api/auth/refresh').set('Origin',origin).set('Cookie',cookie).expect(401);
+    const nextCookie=(rotated.headers['set-cookie'] as unknown as string[])[0].split(';')[0];
+    await http.post('/api/auth/logout').set('Origin',origin).set('Cookie',nextCookie).expect(204);
+    await http.get('/api/auth/me').set('Authorization',authA).expect(401);
+  },30000);
+});
+

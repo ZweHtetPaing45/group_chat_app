@@ -1,0 +1,20 @@
+import { AppError } from '../domain/models.js';
+import type { Messages } from '../domain/repositories.js';
+export class ChatService {
+  constructor(private messages: Messages) {}
+  async send(userId: string, clientId: string, content: string) {
+    const clean = content.trim();
+    if (!clean || clean.length > 4000) throw new AppError(400, 'INVALID_MESSAGE', 'Message must contain 1–4000 characters.');
+    return this.messages.insert(userId, clientId, clean);
+  }
+  async history(cursor: {createdAt: string; id: string} | null, limit: number) {
+    const rows = await this.messages.history(cursor, limit + 1);
+    const hasMore = rows.length > limit;
+    const messages = rows.slice(0, limit);
+    const last = messages.at(-1);
+    return { messages, nextCursor: hasMore && last ? Buffer.from(JSON.stringify({createdAt:last.createdAt,id:last.id})).toString('base64url') : null };
+  }
+  markRead(userId: string, ids: string[]) { return this.messages.markRead(userId, ids); }
+  unread(userId: string) { return this.messages.unread(userId); }
+}
+

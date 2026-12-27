@@ -1,0 +1,68 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "mysql"
+  url = env("DATABASE_URL")
+}
+enum UserRole {
+  member
+  admin
+}
+model User {
+  id String @id @default(cuid()) @db.VarChar(32)
+  username String @unique @db.VarChar(40)
+  displayName String @map("display_name") @db.VarChar(80)
+  email String @unique @db.VarChar(254)
+  passwordHash String @map("password_hash") @db.VarChar(60)
+  avatar String? @db.VarChar(500)
+  isActive Boolean @default(true) @map("is_active")
+  role UserRole @default(member)
+  soundEnabled Boolean @default(true) @map("sound_enabled")
+  desktopEnabled Boolean @default(false) @map("desktop_enabled")
+  theme String @default("system") @db.VarChar(10)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+  messages Message[]
+  reads MessageRead[]
+  sessions Session[]
+  @@map("users")
+}
+model Message {
+  id String @id @default(cuid()) @db.VarChar(32)
+  senderId String @map("sender_id") @db.VarChar(32)
+  clientId String @map("client_id") @db.VarChar(36)
+  messageType String @default("text") @map("message_type") @db.VarChar(16)
+  content String @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+  sender User @relation(fields:[senderId], references:[id], onDelete: Restrict)
+  reads MessageRead[]
+  @@unique([senderId,clientId])
+  @@index([createdAt,id])
+  @@map("messages")
+}
+model MessageRead {
+  id String @id @default(cuid()) @db.VarChar(32)
+  userId String @map("user_id") @db.VarChar(32)
+  messageId String @map("message_id") @db.VarChar(32)
+  readAt DateTime @default(now()) @map("read_at") @db.DateTime(3)
+  user User @relation(fields:[userId], references:[id], onDelete: Cascade)
+  message Message @relation(fields:[messageId], references:[id], onDelete: Cascade)
+  @@unique([userId,messageId])
+  @@index([messageId])
+  @@map("message_reads")
+}
+model Session {
+  id String @id @default(cuid()) @db.VarChar(32)
+  userId String @map("user_id") @db.VarChar(32)
+  tokenHash String @map("token_hash") @db.Char(64)
+  expiresAt DateTime @map("expires_at") @db.DateTime(3)
+  revokedAt DateTime? @map("revoked_at") @db.DateTime(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  user User @relation(fields:[userId], references:[id], onDelete: Cascade)
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+

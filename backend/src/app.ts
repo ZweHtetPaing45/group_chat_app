@@ -1,0 +1,104 @@
+import express, { type RequestHandler } from 'express';
+import helmet from 'helmet';
+import cors from 'cors';
+import { rateLimit } from 'express-rate-limit';
+import { parse } from 'cookie';
+import type { AuthService } from './application/auth.js';
+import type { ChatService } from './application/chat.js';
+import type { AccountAdminService } from './application/account-admin.js';
+import type { Accounts } from './domain/repositories.js';
+import type { Realtime } from './infrastructure/socket.js';
+import { AppError } from './domain/models.js';
+import { errorHandler } from './presentation/errors.js';
+import { loginSchema, sendSchema, readSchema, settingsSchema, historySchema, cursorSchema, createAccountSchema } from './presentation/validation.js';
+import { config, production } from './shared/config.js';
+export interface Dependencies {
+  auth: AuthService; chat: ChatService; accounts: Accounts; realtime: Realtime; admin:AccountAdminService; health: () => Promise<unknown>;
+}
+export function createApp({auth,chat,accounts,realtime,admin,health}: Dependencies) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy',config.TRUST_PROXY_HOPS);
+  app.use(helmet());
+  app.use(cors({origin:config.WEB_ORIGIN,credentials:true}));
+  app.use(express.json({limit:'20kb'}));
+  app.use('/api',rateLimit({windowMs:60000,limit:300,standardHeaders:'draft-8',legacyHeaders:false}));
+  // Cookie-bearing requests and login must come from the configured browser origin.
+  app.use('/api', (req,res,next) => {
+    if (!['GET','HEAD','OPTIONS'].includes(req.method) && (req.headers.cookie || req.path.startsWith('/auth/'))) {
+      if (req.get('origin') !== config.WEB_ORIGIN) { res.status(403).json({error:{code:'ORIGIN_DENIED',message:'Origin not allowed.'}}); return; }
+    }
+    next();
+  });
+  const protectedRoute: RequestHandler = async (req,res,next) => {
+    const token = req.get('authorization')?.match(/^Bearer (\S+)$/)?.[1];
+    if (!token) throw new AppError(401,'UNAUTHORIZED','Please sign in again.');
+    res.locals.identity = await auth.authenticate(token);
+    next();
+  };
+  const cookieOptions = {httpOnly:true,secure:production,sameSite:'strict' as const,path:'/api/auth'};
+  const readCookie = (header?: string) => header ? parse(header).refresh ?? '' : '';
+  const setSession = (res: express.Response, result: Awaited<ReturnType<AuthService['login']>>) => {
+    res.cookie('refresh',result.refresh,{...cookieOptions,expires:result.expiresAt});
+    res.json({user:result.user,accessToken:result.accessToken});
+  };
+  app.get('/api/health',async (_req,res)=>{ await health(); res.json({status:'ok'}); });
+  const authLimit = rateLimit({windowMs:15*60000,limit:30,standardHeaders:'draft-8',legacyHeaders:false});
+  app.post('/api/auth/login',authLimit,async (req,res)=>{
+    const input=loginSchema.parse(req.body);
+    setSession(res,await auth.login(input.login,input.password));
+  });
+  app.post('/api/auth/refresh',authLimit,async (req,res)=>{
+    setSession(res,await auth.refresh(readCookie(req.headers.cookie)));
+  });
+  app.post('/api/auth/logout',async (req,res)=>{
+    const id=await auth.logout(readCookie(req.headers.cookie));
+    if (id) realtime.disconnectSession(id);
+    res.clearCookie('refresh',cookieOptions).status(204).end();
+  });
+  app.get('/api/auth/me',protectedRoute,(_req,res)=>{res.json(res.locals.identity.user);});
+  app.get('/api/admin/users',protectedRoute,async (_req,res)=>{
+    res.json(await admin.list(res.locals.identity.user));
+  });
+  app.post('/api/admin/users',protectedRoute,rateLimit({windowMs:15*60000,limit:30,standardHeaders:'draft-8',legacyHeaders:false}),async (req,res)=>{
+    const user=await admin.create(res.locals.identity.user,createAccountSchema.parse(req.body));
+    realtime.membersChanged();
+    res.status(201).json(user);
+  });
+  app.get('/api/group',protectedRoute,async (_req,res)=>{
+    const members=await accounts.members();
+    res.json({name:config.GROUP_NAME,memberCount:members.length});
+  });
+  app.get('/api/group/members',protectedRoute,async (_req,res)=>{
+    const members=await accounts.members();
+    res.json(members.map(({id,username,displayName,avatar})=>({id,username,displayName,avatar,online:realtime.online(id)})));
+  });
+  app.get('/api/messages/unread',protectedRoute,async (_req,res)=>{res.json({count:await chat.unread(res.locals.identity.user.id)});});
+  app.post('/api/messages/read',protectedRoute,async (req,res)=>{
+    const {messageIds}=readSchema.parse(req.body);
+    await chat.markRead(res.locals.identity.user.id,messageIds); res.status(204).end();
+  });
+  app.get('/api/messages',protectedRoute,async (req,res)=>{
+    const {cursor,limit}=historySchema.parse(req.query);
+    let decoded=null;
+    if (cursor) {
+      try { decoded=cursorSchema.parse(JSON.parse(Buffer.from(cursor,'base64url').toString('utf8'))); }
+      catch { throw new AppError(400,'INVALID_CURSOR','Invalid history cursor.'); }
+    }
+    res.json(await chat.history(decoded,limit));
+  });
+  app.post('/api/messages',protectedRoute,async (req,res)=>{
+    const {clientId,content}=sendSchema.parse(req.body);
+    const result=await chat.send(res.locals.identity.user.id,clientId,content);
+    if (result.inserted) realtime.publish(result.message);
+    res.status(result.inserted?201:200).json(result.message);
+  });
+  app.get('/api/settings',protectedRoute,async (_req,res)=>{res.json(await accounts.settings(res.locals.identity.user.id));});
+  app.patch('/api/settings',protectedRoute,async (req,res)=>{
+    res.json(await accounts.updateSettings(res.locals.identity.user.id,settingsSchema.parse(req.body)));
+  });
+  app.use((_req,res)=>{res.status(404).json({error:{code:'NOT_FOUND',message:'Not found.'}});});
+  app.use(errorHandler);
+  return app;
+}
+
